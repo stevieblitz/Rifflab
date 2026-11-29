@@ -1321,6 +1321,7 @@ class Window(QMainWindow):
         options = analysis_options
         self.analysis_mode = QComboBox()
         self.analysis_mode.addItems(['Bass Mode', 'Chord Mode'])
+        self.analysis_mode.setCurrentIndex(1)  # Neural chords are the primary play-along experience.
         self.analysis_mode.setToolTip('Bass Mode tracks actual bass-note changes, including semitone steps; Chord Mode estimates harmony')
         self.analysis_mode.currentIndexChanged.connect(self.switch_analysis_mode)
         self.analysis_mode.hide()  # Backing mode state for existing analysis and project logic.
@@ -1475,16 +1476,16 @@ class Window(QMainWindow):
         grid_column.setContentsMargins(0, 0, 0, 0)
         grid_column.setSpacing(4)
         self.bass_mode_button = QPushButton('Notes')
-        self.chord_mode_button = QPushButton('Chords')
+        self.chord_mode_button = QPushButton('Chords AI')
         for button in (self.bass_mode_button, self.chord_mode_button):
             button.setCheckable(True)
             button.setProperty('gridModeButton', True)
             button.setFixedHeight(25)
             button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.bass_mode_button.setFixedWidth(70)
-        self.chord_mode_button.setFixedWidth(76)
+        self.chord_mode_button.setFixedWidth(90)
         self.bass_mode_button.setToolTip('Bass-note estimates; generate stems to isolate bass for more accurate notes')
-        self.chord_mode_button.setToolTip('Detect and display chords')
+        self.chord_mode_button.setToolTip('LV-Chordia neural chord recognition (offline model); Notes keeps the legacy bass detector')
         self.bass_mode_button.clicked.connect(lambda: self.analysis_mode.setCurrentIndex(0))
         self.chord_mode_button.clicked.connect(lambda: self.analysis_mode.setCurrentIndex(1))
         self.analysis_mode.currentIndexChanged.connect(self.update_grid_mode_buttons)
@@ -4305,12 +4306,14 @@ class Window(QMainWindow):
             beats_file = cache / 'beats.json'
             bass_mode = self.analysis_mode.currentIndex() == 0
             # Bump cache version so existing noisy estimates are never reused.
-            chords_file = cache / f"{'bass_mix_low_v1' if bass_mode else 'chords_v3_temporal'}_{self._accuracy_key()}.json"
+            chords_file = cache / (f'bass_mix_low_v1_{self._accuracy_key()}.json'
+                                   if bass_mode else 'lv_chordia_ensemble_v1.json')
             chords = (json.loads(chords_file.read_text(encoding='utf-8'))
                       if chords_file.exists() and not force
                       else json.loads(worker_command(
-                          'bass_notes_full_mix' if bass_mode else 'chords',
-                          str(path), self._accuracy_key(), cancel_event=self.analysis_cancel)))
+                          'bass_notes_full_mix' if bass_mode else 'chords_neural',
+                          str(path), *([self._accuracy_key()] if bass_mode else []),
+                          cancel_event=self.analysis_cancel)))
             if force or not chords_file.exists():
                 chords_file.write_text(json.dumps(chords), encoding='utf-8')
             # Show notes as soon as available; slower beat analysis comes second.
@@ -4590,8 +4593,12 @@ class Window(QMainWindow):
                 cache = self.folder / f'bass_stem_only_v1_{self._accuracy_key()}.json'
                 task, paths = 'bass_notes', [str(self.stems['bass']), self._accuracy_key()]
             else:
-                cache = self.folder / f'chords_instruments_v6_patterns_{self._accuracy_key()}.json'
-                task, paths = 'chords_instruments', [str(self.stems['other']), str(self.stems['bass']), self._accuracy_key()]
+                # Neural chords infer from original, unseparated music; using
+                # only 'other' omits harmonic material and creates wrong labels.
+                if self.source_audio is None or not Path(self.source_audio).is_file():
+                    raise FileNotFoundError('Original audio is required for neural chord analysis.')
+                cache = self.folder / 'lv_chordia_ensemble_v1.json'
+                task, paths = 'chords_neural', [str(self.source_audio)]
             if cache.exists() and not force:
                 result = json.loads(cache.read_text(encoding='utf-8'))
             else:
@@ -4686,7 +4693,7 @@ class Window(QMainWindow):
         self.chord_times = [float(item[0]) for item in chords]
         self.rebuild_chords()
         self.auto_index_analyzed_song()
-        self.status_message('Bass notes ready (estimates).' if self.analysis_mode.currentIndex() == 0 else 'Chord grid ready. Chord changes are estimates.')
+        self.status_message('Bass notes ready (estimates).' if self.analysis_mode.currentIndex() == 0 else 'LV-Chordia neural chords ready — estimates, not guaranteed perfect.')
 
     def connect_export_mixer(self):
         for stem in STEMS:
