@@ -473,6 +473,9 @@ if __name__ == '__main__':
             split(*sys.argv[2:])
         elif task == 'chords':
             print(json.dumps(chords(*sys.argv[2:])))
+        elif task == 'chords_neural':
+            from neural_chord_core import recognize_chords
+            print(json.dumps(recognize_chords(sys.argv[2])))
         elif task == 'chords_instruments':
             print(json.dumps(chords_instruments(*sys.argv[2:])))
         elif task == 'bass_notes':
