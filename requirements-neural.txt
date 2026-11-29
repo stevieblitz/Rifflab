@@ -1,0 +1,3 @@
+# Neural chord recognition: pinned upstream source with bundled ensemble weights.
+# Keep isolated to the experimental LV-Chordia build.
+lv-chordia @ git+https://github.com/openmirlab/lv-chordia.git@d8ab9ac99bce081bb79065d717f96e2c3b2099c8
