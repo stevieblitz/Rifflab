@@ -3626,7 +3626,7 @@ class Window(QMainWindow):
             item = self.chord_grid.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        self.grid_host.setMinimumHeight(0)
+        self.grid_host.setFixedHeight(0)
         self.refresh_stems_led()
         self.update_now_playing()
         self.status_message('Ready. Open a song from the Library.')
@@ -5191,11 +5191,10 @@ class Window(QMainWindow):
         )
 
     def _grid_note_font_px(self):
-        # Height is the primary legibility control; horizontal zoom makes
-        # smaller proportional changes. Keep large text on tall note rows.
-        height = self.grid_row_height.value()
-        width_factor = 0.88 + 0.12 * self.grid_zoom.value() / 100.0
-        return max(11, min(34, round((12 + (height - 24) * 0.25) * width_factor)))
+        # Font size must never exceed a note cell's actual pixel height.
+        # The previous 34px ceiling clipped text at high-DPI / low V zoom.
+        from grid_geometry import note_font_px
+        return note_font_px(self.grid_row_height.value(), self.grid_zoom.value())
 
     def _chord_segment_style(self, index, active=False):
         """Translucent blue-white glass with horizontal pitch-color accents."""
@@ -5270,11 +5269,10 @@ class Window(QMainWindow):
     def apply_grid_row_height(self, height):
         """True vertical zoom of the continuous note bars."""
         self.grid_row_height_label.setText(f'{round(height / 38 * 100)}%')
+        # Reflow text and width together on V zoom. In particular, a label
+        # shortened at low H zoom must not keep an oversized stale font.
+        self.apply_grid_zoom(self.grid_zoom.value())
         for index,(end,button) in getattr(self,'grid_segments',{}).items():
-            font = button.font()
-            font.setPixelSize(self._grid_note_font_px())
-            button.setFont(font)
-            button.setStyleSheet(self._chord_segment_style(index, index<=self.grid_active<end))
             button.setFixedHeight(height)
         for section in getattr(self,'grid_section_buttons',()):
             section.setFixedHeight(height + 28 + self.chord_grid.verticalSpacing())
@@ -5282,17 +5280,28 @@ class Window(QMainWindow):
             # A resizable QScrollArea otherwise compresses the fresh grid on
             # import/reanalysis until the next manual V-slider interaction.
             rows = (len(getattr(self, 'grid_buttons', ())) + 15) // 16
+            # QGridLayout retains rowMinimumHeight even after deleting
+            # widgets: zero obsolete tracks after changing songs / grid page.
+            previous_rows = getattr(self, '_grid_allocated_rows', 0)
+            for row in range(rows, previous_rows):
+                self.chord_grid.setRowMinimumHeight(row * 2, 0)
+                self.chord_grid.setRowMinimumHeight(row * 2 + 1, 0)
             for row in range(rows):
                 self.chord_grid.setRowMinimumHeight(row * 2, 28)
                 self.chord_grid.setRowMinimumHeight(row * 2 + 1, height)
+            self._grid_allocated_rows = rows
             if rows:
+                from grid_geometry import grid_content_height
                 margins = self.chord_grid.contentsMargins()
-                minimum = (rows * (height + 28)
-                           + max(0, rows * 2 - 1) * self.chord_grid.verticalSpacing()
-                           + margins.top() + margins.bottom())
-                self.grid_host.setMinimumHeight(minimum)
+                minimum = grid_content_height(
+                    rows, height, spacing=self.chord_grid.verticalSpacing(),
+                    top_margin=margins.top(), bottom_margin=margins.bottom())
+                # A non-shrinking content widget is necessary: otherwise
+                # QScrollArea can squash two fixed-height rows onto each other
+                # when the user changes V zoom or the splitter size.
+                self.grid_host.setFixedHeight(minimum)
             else:
-                self.grid_host.setMinimumHeight(0)
+                self.grid_host.setFixedHeight(0)
             self.chord_grid.invalidate()
             self.grid_host.updateGeometry()
 
@@ -5466,7 +5475,10 @@ class Window(QMainWindow):
     def render_grid(self, *_):
         """Four bars per row, four clickable beat cells per bar. Grid uses a fixed BPM estimate."""
         # Detach stale note widgets immediately; deleteLater alone can leave
-        # visible ghost labels during consecutive renders.
+        # visible ghost labels during consecutive renders. Release old fixed
+        # content geometry so newly opened shorter songs can resize correctly.
+        self.grid_host.setMaximumHeight(16777215)
+        self.grid_host.setMinimumHeight(0)
         while self.chord_grid.count():
             item = self.chord_grid.takeAt(0)
             widget = item.widget()
