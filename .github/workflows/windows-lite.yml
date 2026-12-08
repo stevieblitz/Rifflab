@@ -17,6 +17,8 @@ on:
       - 'neural_chord_core.py'
       - 'grid_geometry.py'
       - 'chord_timing.py'
+      - 'waveform_view.py'
+      - 'tests/test_waveform_view.py'
       - 'guitar_chords.py'
       - 'guitar_diagram.py'
       - 'tests/test_chord_timing.py'
@@ -80,7 +82,7 @@ jobs:
       - name: Validate Python sources and project catalog
         shell: pwsh
         run: |
-          python -m py_compile app.py ai_worker.py project_catalog.py smart_metadata.py note_stability.py song_storage.py grid_paging.py bass_mix.py accompaniment.py neural_chord_core.py grid_geometry.py chord_timing.py guitar_chords.py guitar_diagram.py
+          python -m py_compile app.py ai_worker.py project_catalog.py smart_metadata.py note_stability.py song_storage.py grid_paging.py bass_mix.py accompaniment.py neural_chord_core.py grid_geometry.py chord_timing.py guitar_chords.py guitar_diagram.py waveform_view.py
           python -m unittest discover -s tests -p test_project_catalog.py -v
           python -m unittest discover -s tests -p test_smart_metadata.py -v
           python -m unittest discover -s tests -p test_note_stability.py -v
@@ -90,6 +92,7 @@ jobs:
           python -m unittest discover -s tests -p test_neural_chord_core.py -v
           python -m unittest discover -s tests -p test_grid_geometry.py -v
           python -m unittest discover -s tests -p test_chord_timing.py -v
+          python -m unittest discover -s tests -p test_waveform_view.py -v
           python -m unittest discover -s tests -p test_guitar_chords.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Grid geometry regression tests failed' }
 
@@ -295,7 +298,7 @@ jobs:
               $assets += @('--add-data', "assets/$file;assets")
             }
           }
-          python -m PyInstaller --noconfirm --clean --console --onedir --name RiffLab --icon assets/rifflab-window-icon.ico @assets --collect-all qtawesome --collect-all yt_dlp --hidden-import chord_comparison --hidden-import note_stability --hidden-import song_storage --hidden-import grid_paging --hidden-import accompaniment --hidden-import grid_geometry --hidden-import chord_timing --hidden-import guitar_chords --hidden-import guitar_diagram app.py
+          python -m PyInstaller --noconfirm --clean --console --onedir --name RiffLab --icon assets/rifflab-window-icon.ico @assets --collect-all qtawesome --collect-all yt_dlp --hidden-import chord_comparison --hidden-import note_stability --hidden-import song_storage --hidden-import grid_paging --hidden-import accompaniment --hidden-import grid_geometry --hidden-import chord_timing --hidden-import guitar_chords --hidden-import guitar_diagram --hidden-import waveform_view app.py
           if ($LASTEXITCODE -ne 0) { throw 'UI build failed' }
 
       - name: Smoke-test Windows application startup (required)
