@@ -6,7 +6,7 @@ name: Build RiffLab Complete for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test, feature/adobe-clean-cyan-controls, feature/resizable-workspace-visual, feature/multisong-live-workspace, feature/stability-tuner-library-groups, experiment/tuner-stability-layout-2026-10-21, experiment/concert-length-support-2026-10-24, experiment/reliability-fast-import-notes-2026-11-20, experiment/static-god-note-stability-2026-11-25, experiment/accompaniment-grid-2026-11-25, experiment/lv-chordia-core-windows-2026-11-30, fix/vertical-note-grid-overlap-2026-12-04]
+    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test, feature/adobe-clean-cyan-controls, feature/resizable-workspace-visual, feature/multisong-live-workspace, feature/stability-tuner-library-groups, experiment/tuner-stability-layout-2026-10-21, experiment/concert-length-support-2026-10-24, experiment/reliability-fast-import-notes-2026-11-20, experiment/static-god-note-stability-2026-11-25, experiment/accompaniment-grid-2026-11-25, experiment/lv-chordia-core-windows-2026-11-30, fix/vertical-note-grid-overlap-2026-12-04, experiment/timing-guitar-diagrams-clean-tabs-2026-12-08]
     paths:
       - 'app.py'
       - 'project_catalog.py'
@@ -16,6 +16,11 @@ on:
       - 'accompaniment.py'
       - 'neural_chord_core.py'
       - 'grid_geometry.py'
+      - 'chord_timing.py'
+      - 'guitar_chords.py'
+      - 'guitar_diagram.py'
+      - 'tests/test_chord_timing.py'
+      - 'tests/test_guitar_chords.py'
       - 'tests/test_grid_geometry.py'
       - 'tests/test_neural_chord_core.py'
       - 'tests/test_accompaniment.py'
@@ -75,7 +80,7 @@ jobs:
       - name: Validate Python sources and project catalog
         shell: pwsh
         run: |
-          python -m py_compile app.py ai_worker.py project_catalog.py smart_metadata.py note_stability.py song_storage.py grid_paging.py bass_mix.py accompaniment.py neural_chord_core.py grid_geometry.py
+          python -m py_compile app.py ai_worker.py project_catalog.py smart_metadata.py note_stability.py song_storage.py grid_paging.py bass_mix.py accompaniment.py neural_chord_core.py grid_geometry.py chord_timing.py guitar_chords.py guitar_diagram.py
           python -m unittest discover -s tests -p test_project_catalog.py -v
           python -m unittest discover -s tests -p test_smart_metadata.py -v
           python -m unittest discover -s tests -p test_note_stability.py -v
@@ -84,6 +89,8 @@ jobs:
           python -m unittest discover -s tests -p test_accompaniment.py -v
           python -m unittest discover -s tests -p test_neural_chord_core.py -v
           python -m unittest discover -s tests -p test_grid_geometry.py -v
+          python -m unittest discover -s tests -p test_chord_timing.py -v
+          python -m unittest discover -s tests -p test_guitar_chords.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Grid geometry regression tests failed' }
 
       - name: Install FFmpeg and FFprobe (direct download with mirrors)
@@ -195,6 +202,28 @@ jobs:
           python -m unittest discover -s tests -p test_audio_recognition_smoke.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Audio stability smoke tests failed' }
 
+      - name: Validate native Guitar chord diagram rendering
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          @'
+          from PySide6.QtWidgets import QApplication
+          from guitar_diagram import GuitarChordDiagram
+          app = QApplication([])
+          widget = GuitarChordDiagram()
+          widget.resize(370, 242)
+          for chord in ('C', 'F#m', 'Bb7', 'Emaj7', '—'):
+              widget.set_chord(chord)
+              frame = widget.grab()
+              if frame.isNull():
+                  raise RuntimeError('Empty guitar diagram for ' + chord)
+          widget.close()
+          app.quit()
+          print('Guitar chord diagram rendered successfully')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Guitar diagram rendering failed' }
+
       - name: Build AI worker
         shell: pwsh
         run: |
@@ -266,7 +295,7 @@ jobs:
               $assets += @('--add-data', "assets/$file;assets")
             }
           }
-          python -m PyInstaller --noconfirm --clean --console --onedir --name RiffLab --icon assets/rifflab-window-icon.ico @assets --collect-all qtawesome --collect-all yt_dlp --hidden-import chord_comparison --hidden-import note_stability --hidden-import song_storage --hidden-import grid_paging --hidden-import accompaniment --hidden-import grid_geometry app.py
+          python -m PyInstaller --noconfirm --clean --console --onedir --name RiffLab --icon assets/rifflab-window-icon.ico @assets --collect-all qtawesome --collect-all yt_dlp --hidden-import chord_comparison --hidden-import note_stability --hidden-import song_storage --hidden-import grid_paging --hidden-import accompaniment --hidden-import grid_geometry --hidden-import chord_timing --hidden-import guitar_chords --hidden-import guitar_diagram app.py
           if ($LASTEXITCODE -ne 0) { throw 'UI build failed' }
 
       - name: Smoke-test Windows application startup (required)
