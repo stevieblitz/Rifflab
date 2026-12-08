@@ -1384,10 +1384,10 @@ class Window(QMainWindow):
         self.chord_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.grid_host = QWidget()
         self.chord_grid = QGridLayout(self.grid_host)
-        self.chord_grid.setContentsMargins(5, 3, 12, 5)
+        self.chord_grid.setContentsMargins(2, 2, 8, 4)
         self.chord_grid.setHorizontalSpacing(0)
-        self.chord_grid.setVerticalSpacing(5)
-        self.chord_grid.setSpacing(5)
+        self.chord_grid.setVerticalSpacing(2)
+        self.chord_grid.setSpacing(2)
         self.chord_grid.setAlignment(Qt.AlignTop)
         # Keep the note rows' intrinsic height when the scroll area is resized.
         self.grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
@@ -1726,6 +1726,8 @@ class Window(QMainWindow):
         self.tabs.insertTab(1, QWidget(), 'Library')  # Compatibility for saved tab IDs.
         self.sidebar_tabs = QTabWidget()
         self.sidebar_tabs.setObjectName('sidebarTabs')
+        self.sidebar_tabs.tabBar().setUsesScrollButtons(True)
+        self.sidebar_tabs.tabBar().setElideMode(Qt.ElideRight)
         self.sidebar_tabs.setMinimumWidth(235)
         self.sidebar_tabs.setMaximumWidth(460)
         self.sidebar_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
@@ -1882,7 +1884,7 @@ class Window(QMainWindow):
           QWidget#projectHeader{background:#111923;border:none}
           QWidget#nowPlayingTitle{background:transparent;border:none}
           QWidget#analysisToolbar{background:#111923;border:1px solid #304559;border-radius:5px}
-          QWidget#noteGridPanel{background:#111923;border:1px solid #304559;border-radius:5px}
+          QWidget#noteGridPanel{background:#111923;border:1px solid #304559;border-radius:0px}
           QScrollArea#noteGridScroll{background:#111923;border:0}
           QScrollArea#noteGridScroll QWidget#qt_scrollarea_viewport{background:#111923}
           QPushButton[gridModeButton='true']{background:#1c2d3d;border:1px solid #34536d;border-radius:3px;color:#a7bfd0;padding:2px 5px;font-weight:600}
@@ -1898,7 +1900,7 @@ class Window(QMainWindow):
           QTabWidget#mainTabs::pane{border:1px solid #293f52;border-radius:4px;background:#111923}
           QTabBar#mainTabBar{background:#111923}
           QTabBar#headerWorkspaceTabs{background:transparent}
-          QTabBar#headerWorkspaceTabs::tab{padding:6px 11px;min-width:74px;border:1px solid #25455c;border-bottom:2px solid transparent;background:#122638;color:#c9dae6}
+          QTabBar#headerWorkspaceTabs::tab{padding:7px 13px;min-width:74px;margin-right:6px;border:1px solid #25455c;border-bottom:2px solid transparent;border-radius:0;background:#122638;color:#c9dae6}
           QTabBar#headerWorkspaceTabs::tab:selected{background:#254d6d;color:#e8f6ff;border-bottom:2px solid #7bd6ff}
           QTabBar#headerWorkspaceTabs::tab:hover:!selected{background:#263e51}
           QTabBar#mainTabBar::tab{margin-top:2px;padding:7px 15px;min-width:90px;border-bottom:2px solid transparent}
@@ -1908,8 +1910,8 @@ class Window(QMainWindow):
           QTabWidget#ioSections QTabBar::tab{padding:9px 24px;background:#1c2b3a}
           QTabWidget#ioSections QTabBar::tab:selected{background:#31526e;color:#a8e2ff}
           QTabWidget#mainTabs::tab-bar{alignment:right}
-          QTabWidget::pane{border:1px solid #2c3b4b;border-radius:5px}
-          QTabBar::tab{background:#1b2938;padding:7px 16px;margin-right:2px;border-radius:4px}
+          QTabWidget::pane{border:1px solid #2c3b4b;border-radius:0px}
+          QTabBar::tab{background:#1b2938;padding:7px 14px;margin-right:6px;border-radius:0px}
           QTabBar::tab:selected{background:#2b4862;color:#7bd6ff}
           QTabBar#mainTabBar::tab:first{font-weight:700;min-width:110px;padding:7px 15px}
           QTabBar#mainTabBar::tab:first:selected{background:#254d6d;border-bottom:2px solid #7bd6ff}
@@ -1987,6 +1989,8 @@ class Window(QMainWindow):
         self.header_tabs = QTabBar(project_header)
         self.header_tabs.setObjectName('headerWorkspaceTabs')
         self.header_tabs.setExpanding(False)
+        self.header_tabs.setUsesScrollButtons(True)
+        self.header_tabs.setElideMode(Qt.ElideRight)
         self.header_tabs.setDrawBase(False)
         self.header_tabs.addTab(qta.icon('fa5s.play-circle', color='#7bd6ff'), 'Play Along')
         self.header_tabs.addTab(self.tuning_fork_icon(), 'Tuner')
@@ -4050,7 +4054,7 @@ class Window(QMainWindow):
             'background-color:rgba(33,64,86,105);'
             'border:1px solid rgba(165,205,230,80);'
             f'border-top:3px solid {accent};'
-            'border-radius:7px;padding:4px;'
+            'border-radius:0px;padding:4px;'
         )
 
     def _grid_note_font_px(self):
@@ -4088,14 +4092,14 @@ class Window(QMainWindow):
         return (
             f'background-color:{background};'
             'border:0px;'
-            f'border-top:{border_top};'
-            f'border-bottom:1px solid {"rgba(221,241,255,120)" if active else "rgba(173,211,233,45)"};'
-            f'border-left:{"1px solid rgba(190,223,240,65)" if beginning else "0px"};'
-            f'border-right:{"1px solid rgba(190,223,240,65)" if ending else "0px"};'
-            f'border-top-left-radius:{5 if beginning else 0}px;'
-            f'border-bottom-left-radius:{5 if beginning else 0}px;'
-            f'border-top-right-radius:{5 if ending else 0}px;'
-            f'border-bottom-right-radius:{5 if ending else 0}px;'
+            'border-top:1px solid #385266;'
+            f'border-bottom:1px solid {"#7bd6ff" if active else "#233b4d"};'
+            f'border-left:{"1px solid #48657b" if beginning else "0px"};'
+            f'border-right:{"1px solid #31495c" if ending else "0px"};'
+            'border-top-left-radius:0px;'
+            'border-bottom-left-radius:0px;'
+            'border-top-right-radius:0px;'
+            'border-bottom-right-radius:0px;'
             f'font-size:{self._grid_note_font_px()}px;'
             f'font-weight:{"800" if active else ("650" if self.grid_buttons[index].text().strip() else "400")};'
             f'padding:{max(1, round(2 * self.grid_zoom.value() / 100))}px '
@@ -4128,7 +4132,7 @@ class Window(QMainWindow):
             button.setFont(font)
             button.setStyleSheet(self._chord_segment_style(index, self.grid_active>=index and self.grid_active<end))
         self.chord_grid.setHorizontalSpacing(0)
-        self.chord_grid.setVerticalSpacing(3)
+        self.chord_grid.setVerticalSpacing(2)
 
     def apply_grid_row_height(self, height):
         """True vertical zoom of the continuous note bars."""
@@ -4146,11 +4150,11 @@ class Window(QMainWindow):
             # import/reanalysis until the next manual V-slider interaction.
             rows = (len(getattr(self, 'grid_buttons', ())) + 15) // 16
             for row in range(rows):
-                self.chord_grid.setRowMinimumHeight(row * 2, 28)
+                self.chord_grid.setRowMinimumHeight(row * 2, 8)
                 self.chord_grid.setRowMinimumHeight(row * 2 + 1, height)
             if rows:
                 margins = self.chord_grid.contentsMargins()
-                minimum = (rows * (height + 28)
+                minimum = (rows * (height + 8)
                            + max(0, rows * 2 - 1) * self.chord_grid.verticalSpacing()
                            + margins.top() + margins.bottom())
                 self.grid_host.setMinimumHeight(minimum)
@@ -4329,10 +4333,10 @@ class Window(QMainWindow):
             if section_label:
                 current_section = (current_section + 1) % len(section_colors)
             accent = section_colors[current_section]
-            label = section_label or f'{section_row * 4 + 1}–{section_row * 4 + 4}'
+            label = section_label or ''
             section = QPushButton(label)
             section.setToolTip('Click to name this section (Intro, Verse, Chorus, etc.)')
-            section.setFixedWidth(90)
+            section.setFixedWidth(64)
             section.setStyleSheet(
                 f'background:#152633;color:{"#f2faff" if section_label else "#728c9e"};'
                 f'border:0;border-left:{"4px" if section_label else "2px"} solid {accent};'
@@ -4346,12 +4350,12 @@ class Window(QMainWindow):
         for row_start in range(0, beats, 16):
             header_row = (row_start//16)*2
             for offset in range(0, min(16, beats-row_start), 4):
-                measure = QLabel(f'{(row_start+offset)//4 + 1:02d}')
+                measure = QLabel('')
                 measure.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                measure.setFixedHeight(28)
+                measure.setFixedHeight(8)
                 measure.setStyleSheet(
-                    'background:transparent;color:#a8c8dc;font-size:11px;font-weight:600;'
-                    'border-left:2px solid #8fc4e3;padding-left:7px;')
+                    'background:transparent;color:#718b9c;font-size:10px;font-weight:400;'
+                    'border-left:1px solid #395164;padding-left:0px;')
                 self.chord_grid.addWidget(measure,header_row,offset+1,1,
                                           min(4,beats-row_start-offset))
         # One real QWidget per sustained note, not sixteen separately styled
