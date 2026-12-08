@@ -4144,7 +4144,7 @@ class Window(QMainWindow):
             button.setStyleSheet(self._chord_segment_style(index, index<=self.grid_active<end))
             button.setFixedHeight(height)
         for section in getattr(self,'grid_section_buttons',()):
-            section.setFixedHeight(height+16)
+            section.setFixedHeight(height+8)
         if hasattr(self,'chord_grid'):
             # A resizable QScrollArea otherwise compresses the fresh grid on
             # import/reanalysis until the next manual V-slider interaction.
