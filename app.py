@@ -17,8 +17,8 @@ import threading
 import math
 import time
 from pathlib import Path
-from urllib.parse import urlparse
-from PySide6.QtGui import QKeySequence, QShortcut, QIcon, QPixmap, QPainter, QPen, QColor, QBrush, QDrag, QFontDatabase
+from urllib.parse import urlparse, quote_plus
+from PySide6.QtGui import QKeySequence, QShortcut, QIcon, QPixmap, QPainter, QPen, QColor, QBrush, QDrag, QFontDatabase, QDesktopServices
 
 from PySide6.QtCore import QSize, QObject, Qt, QUrl, Signal, QTimer, QSettings, QRectF, QMimeData
 import qtawesome as qta
@@ -1846,9 +1846,11 @@ class Window(QMainWindow):
         self.sidebar_tabs.setObjectName('sidebarTabs')
         self.sidebar_tabs.setMinimumWidth(410)
         self.sidebar_tabs.tabBar().setExpanding(True)
+        self.sidebar_tabs.tabBar().setElideMode(Qt.ElideNone)
+        self.sidebar_tabs.tabBar().setDocumentMode(True)
         self.sidebar_tabs.tabBar().setUsesScrollButtons(False)
         self.sidebar_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
-        self.sidebar_tabs.addTab(mixer_holder, 'Stem Mixer')
+        self.sidebar_tabs.addTab(mixer_holder, 'Mixer')
         self.sidebar_tabs.addTab(library_page, 'Library')
         playlist_page = QWidget()
         playlist_layout = QVBoxLayout(playlist_page)
@@ -1896,11 +1898,36 @@ class Window(QMainWindow):
         playlist_layout.addWidget(self.playlist_browser, 1)
         self.sidebar_tabs.addTab(playlist_page, 'Playlists')
         self.sidebar_tabs.addTab(self.tuner_dialog, 'Tuner')
+        from guitar_diagram import GuitarChordDiagram
+        guitar_page = QWidget()
+        guitar_layout = QVBoxLayout(guitar_page)
+        guitar_layout.setContentsMargins(12, 14, 12, 10)
+        guitar_layout.setSpacing(10)
+        guitar_heading = QLabel('GUITAR  /  CHORD SHAPES')
+        guitar_heading.setObjectName('mixerTitle')
+        guitar_layout.addWidget(guitar_heading)
+        self.guitar_diagram = GuitarChordDiagram()
+        guitar_layout.addWidget(self.guitar_diagram)
+        self.guitar_next = QLabel('Next: —')
+        self.guitar_next.setStyleSheet('color:#a8c8dc;background:transparent;')
+        guitar_layout.addWidget(self.guitar_next)
+        self.guitar_tuning_note = QLabel('Standard tuning · E A D G B E')
+        self.guitar_tuning_note.setStyleSheet('color:#829daf;background:transparent;font-size:11px;')
+        guitar_layout.addWidget(self.guitar_tuning_note)
+        self.guitar_compare_button = QPushButton('Compare song on Ultimate Guitar')
+        self.guitar_compare_button.setToolTip(
+            'Opens a search on Ultimate Guitar in your browser. '
+            'RiffLab does not copy or automatically verify their tabs.')
+        self.guitar_compare_button.clicked.connect(self.open_ultimate_guitar_lookup)
+        guitar_layout.addWidget(self.guitar_compare_button)
+        guitar_layout.addStretch(1)
+        self.sidebar_tabs.addTab(guitar_page, 'Guitar')
         self.sidebar_tabs.setTabIcon(0, qta.icon('fa5s.sliders-h', color='#7bd6ff'))
         self.sidebar_tabs.setTabIcon(1, qta.icon('fa5s.book', color='#7bd6ff'))
         self.sidebar_tabs.setTabIcon(2, qta.icon('fa5s.list-ul', color='#7bd6ff'))
         self.sidebar_tabs.setTabIcon(3, self.tuning_fork_icon())
-        self.sidebar_tabs.setCurrentIndex(max(0, min(3, int(self.layout_settings.value('ui_sidebar_tab', 1)))))
+        self.sidebar_tabs.setTabIcon(4, qta.icon('fa5s.guitar', color='#7bd6ff'))
+        self.sidebar_tabs.setCurrentIndex(max(0, min(4, int(self.layout_settings.value('ui_sidebar_tab', 1)))))
         self.refresh_playlist_panel()
         self.play_splitter.insertWidget(0, self.sidebar_tabs)
         self.sidebar_tabs.currentChanged.connect(
@@ -2024,7 +2051,7 @@ class Window(QMainWindow):
           QMainWindow,QWidget{background:#111923;color:#e8edf2;font-family:'Segoe UI';font-size:13px}
           QWidget#bottomControlBar{background:#111923;border:1px solid #304559;border-radius:5px}
           QWidget#bottomControlBar QLabel,QWidget#bottomControlBar QCheckBox{background:transparent;border:0}
-          QTabWidget#sidebarTabs::pane{background:#111923;border:1px solid #304559;border-radius:5px}
+          QTabWidget#sidebarTabs::pane{background:#111923;border:0;border-top:1px solid #2c4354;border-radius:0}
           QTableWidget#librarySongTable{background:transparent;border:0;gridline-color:transparent;font-size:11px;outline:0}
           QTableWidget#librarySongTable::item{padding:0px 3px;border:0}
           QTableWidget#librarySongTable::item:selected{background:#223e54;color:#e9f7ff}
@@ -2032,17 +2059,16 @@ class Window(QMainWindow):
           QTableWidget#librarySongTable::item:selected{border-left:2px solid #7bd6ff}
           QTableWidget#librarySongTable QHeaderView::section{background:transparent;border:0;border-bottom:1px solid #304559;color:#819cac;font-size:10px;padding:2px 4px}
           QTabWidget#sidebarTabs QTabBar::tab{
-              font-size:12px;padding:6px 12px;margin-right:3px;
-              background:#142638;border:1px solid #2c4659;
-              border-bottom:2px solid #294052;border-top-left-radius:4px;
-              border-top-right-radius:4px;color:#9ab7c9;
+              font-size:11px;padding:7px 4px;margin:0px;
+              background:#111923;border:0;border-bottom:2px solid #2c4354;
+              border-radius:0;color:#9bb3c4;
           }
           QTabWidget#sidebarTabs QTabBar::tab:selected{
-              background:#203e54;border-color:#346581;
-              border-bottom:2px solid #7bd6ff;color:#7bd6ff;font-weight:650;
+              background:#1b3447;border:0;border-bottom:2px solid #7bd6ff;
+              color:#f0f8ff;font-weight:650;
           }
           QTabWidget#sidebarTabs QTabBar::tab:hover:!selected{
-              background:#1c3447;color:#d1ebfa;border-color:#3a6079;
+              background:#1a2e3e;color:#e3f2ff;
           }
           QWidget#libraryAdvanced{background:#142432;border:1px solid #31495c;border-radius:4px}
           QPushButton#libraryFilterToggle{background:#1a3041;border:1px solid #2b455a;padding:3px 8px;text-align:left}
@@ -3360,6 +3386,21 @@ class Window(QMainWindow):
         if hasattr(self, 'now_playing'):
             # Preserve room for tabs and the tuner at small window sizes.
             self.now_playing.setFixedWidth(max(0, min(560, self.width() - 1090)))
+
+    def open_ultimate_guitar_lookup(self):
+        """External comparison only; no scraping and no automatic validation."""
+        metadata = self.song_metadata or {}
+        title = str(metadata.get('title') or '').strip()
+        artist = str(metadata.get('artist') or '').strip()
+        if not title and self.project_file:
+            title = Path(self.project_file).stem
+        search = (artist + ' ' + title).strip()
+        if not search:
+            self.status_message('Open a song before searching Ultimate Guitar.')
+            return
+        url = ('https://www.ultimate-guitar.com/search.php?search_type=title'
+               '&value=' + quote_plus(search))
+        QDesktopServices.openUrl(QUrl(url))
 
     def update_now_playing(self):
         if not hasattr(self, 'now_playing'):
@@ -5130,9 +5171,8 @@ class Window(QMainWindow):
                 self.update_upcoming_notes(-1)
                 return
             cell_time = times[min(cell, len(times) - 1)]
-            note_index = bisect.bisect_right(self.display_times, cell_time) - 1
-            current = (self.transpose_chord(self.display_chords[note_index][1])
-                       if note_index >= 0 else '—')
+            current = (self.grid_chord_names[cell]
+                       if 0 <= cell < len(self.grid_chord_names) else '—')
             self._set_current_chord(current)
             self.update_upcoming_notes(cell)
             return
@@ -5160,6 +5200,8 @@ class Window(QMainWindow):
                     current = rendered
                 if len(upcoming) == 2:
                     break
+        if hasattr(self, 'guitar_next'):
+            self.guitar_next.setText('Next: ' + ('  ·  '.join(upcoming) if upcoming else '—'))
         for index, widget in enumerate(self.upcoming_notes):
             note = upcoming[index] if index < len(upcoming) else ''
             widget.setText(note)
@@ -5184,6 +5226,8 @@ class Window(QMainWindow):
     def _set_current_chord(self, name):
         """Match the current-note glass and horizontal accent to the grid."""
         self.chord.setText(name)
+        if hasattr(self, 'guitar_diagram'):
+            self.guitar_diagram.set_chord(name)
         accent = self._note_accent(name)
         self.chord.setStyleSheet(
             'font-size:24px;font-weight:800;color:#ffffff;'
@@ -5554,11 +5598,13 @@ class Window(QMainWindow):
                                           min(4,beats-row_start-offset))
         # One real QWidget per sustained note, not sixteen separately styled
         # beat buttons. Retain beat-index mapping for existing transport logic.
-        labels = []
-        for beat_index in range(beats):
-            t = beat_seconds[beat_index]
-            idx = bisect.bisect_right(self.display_times, t) - 1
-            labels.append(self.transpose_chord(self.display_chords[idx][1]) if idx >= 0 else '—')
+        from chord_timing import sample_chords_at_beats
+        sampled_labels = sample_chords_at_beats(
+            beat_seconds, self.display_times,
+            [label for _seconds, label in self.display_chords],
+            self.grid_bpm.value())
+        labels = [self.transpose_chord(label) if label != '—' else '—'
+                  for label in sampled_labels]
         self.grid_chord_names = labels
         self.grid_cells = [(beat_seconds[i], (self.grid_page_start + i) % 4)
                            for i in range(beats)]
