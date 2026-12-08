@@ -1478,6 +1478,9 @@ class Window(QMainWindow):
         self.transpose.setToolTip('Notation only: changes displayed notes/chords, never the audio pitch or the instrument tuning.')
         self.transpose.valueChanged.connect(self.transpose_changed)
         options.addWidget(self.transpose)
+        # Right-align the notation/tuning actions as one coherent group;
+        # analysis controls remain on the left.
+        options.addStretch(1)
         self.note_spelling = QComboBox()
         self.note_spelling.addItems(['♭ Flats (Bb)', '♯ Sharps (A#)'])
         self.note_spelling.setObjectName('noteSpelling')
@@ -1535,7 +1538,6 @@ class Window(QMainWindow):
         toolbar_layout = QVBoxLayout(toolbar_panel)
         toolbar_layout.setContentsMargins(10, 6, 10, 6)
         toolbar_layout.setSpacing(0)
-        analysis_options.addStretch(1)
         toolbar_layout.addLayout(analysis_options)
         layout.addWidget(toolbar_panel)
         # The display mode belongs to the grid, not the analysis controls.
