@@ -955,7 +955,7 @@ class Window(QMainWindow):
         self.tuner_dialog.setMinimumWidth(430)
         self.tuner_dialog.setModal(False)
         tuner_layout = QVBoxLayout(self.tuner_dialog)
-        tuner_layout.setContentsMargins(18, 18, 18, 18)
+        tuner_layout.setContentsMargins(10, 10, 10, 10)
         tuner_layout.setSpacing(12)
         # Local searchable song library, backed by SQLite.
         library_filters = QVBoxLayout()
@@ -1747,7 +1747,7 @@ class Window(QMainWindow):
         self.grid_row_height.setFixedWidth(74)
         self.grid_row_height.setSingleStep(1)
         self.grid_row_height.setPageStep(4)
-        self.grid_row_height.setValue(max(24, min(96, int(self.layout_settings.value('grid_row_height', 52)))))
+        self.grid_row_height.setValue(max(24, min(96, int(self.layout_settings.value('grid_row_height', 46)))))
         self.grid_row_height.setToolTip('Adjust note row height')
         self.grid_row_height.valueChanged.connect(self.apply_grid_row_height)
         self.grid_row_height.valueChanged.connect(lambda value: self.layout_settings.setValue('grid_row_height', value))
@@ -3122,6 +3122,12 @@ class Window(QMainWindow):
             if playlist_active:
                 positions = {p: i for i, p in enumerate(ordered_paths)}
                 rows.sort(key=lambda row: positions.get(row['project_path'], len(positions)))
+        # Only exact duplicate source-audio manifests are hidden. The original
+        # records stay in SQLite, and playlist order/contents stay untouched.
+        hidden_duplicates = 0
+        if not playlist_active:
+            from library_dedup import group_by_source
+            rows, hidden_duplicates = group_by_source(rows)
         self.library_table.playlist_reorder = self.reorder_playlist_song if playlist_active else None
         self.library_table.setDragDropMode(
             QAbstractItemView.DragDrop if playlist_active else QAbstractItemView.DragOnly)
@@ -3190,7 +3196,9 @@ class Window(QMainWindow):
             self.library_table.setRowHeight(row_index, 24)
         self.library_table.setSortingEnabled(False)
         self.library_summary.setText(
-            f'{len(rows)} songs · Double-click or drag to open')
+            f"{len(rows)} songs" +
+            (f" · {hidden_duplicates} identical-source duplicates grouped" if hidden_duplicates else "") +
+            " · Double-click or drag to open")
 
     def set_all_artist_groups(self, collapsed):
         with sqlite3.connect(self.library_db) as db:
