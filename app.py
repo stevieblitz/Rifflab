@@ -161,16 +161,24 @@ class WaveformTimeline(QWidget):
         self.position_ms = 0
         self.dragging = False
         self.marker_drag = None
+        self._panning = False
+        self._pan_origin_x = 0.0
+        self._pan_origin_start = 0.0
+        self.zoom = 1.0
+        self.view_start_ms = 0.0
         self.in_ms = None
         self.out_ms = None
         self.setMinimumHeight(72)
         self.setMaximumHeight(100)
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip('Click or drag to seek; chord grid follows playback')
+        self.setToolTip('Left-click: seek · Mouse wheel: zoom · Middle mouse drag: pan')
 
     def set_waveform(self, peaks):
         self.peaks = list(peaks)
+        if not self.peaks:
+            self.zoom = 1.0
+            self.view_start_ms = 0.0
         self.update()
 
     def set_duration(self, ms):
@@ -187,7 +195,27 @@ class WaveformTimeline(QWidget):
         self.update()
 
     def _marker_x(self, ms):
-        return round(max(0, min(self.duration_ms, ms)) / max(1, self.duration_ms) * (self.width()-1))
+        from waveform_view import pixel_at_time
+        return round(pixel_at_time(ms, self.width(), self.duration_ms,
+                                   self.zoom, self.view_start_ms))
+
+    def _time_from_x(self, x):
+        from waveform_view import time_at_pixel
+        return round(time_at_pixel(x, self.width(), self.duration_ms,
+                                   self.zoom, self.view_start_ms))
+
+    def wheelEvent(self, event):
+        if not self.duration_ms:
+            event.ignore()
+            return
+        from waveform_view import zoom_anchored
+        steps = event.angleDelta().y() / 120.0
+        self.zoom, self.view_start_ms = zoom_anchored(
+            self.duration_ms, self.zoom, self.view_start_ms,
+            self.zoom * (1.25 ** steps),
+            event.position().x() / max(1, self.width()-1))
+        self.update()
+        event.accept()
 
     def _marker_at(self, x):
         if not self.duration_ms:
@@ -202,7 +230,7 @@ class WaveformTimeline(QWidget):
     def _move_marker(self, x):
         if self.marker_drag is None or not self.duration_ms:
             return
-        ms = round(max(0.0, min(1.0, x/max(1, self.width()-1))) * self.duration_ms)
+        ms = self._time_from_x(x)
         if self.marker_drag == 'a':
             self.in_ms = ms
         else:
@@ -213,12 +241,18 @@ class WaveformTimeline(QWidget):
     def _seek_from_x(self, x):
         if self.duration_ms <= 0:
             return
-        fraction = max(0.0, min(1.0, x / max(1, self.width()-1)))
-        position = round(fraction * self.duration_ms)
+        position = self._time_from_x(x)
         self.set_position(position)
         self.seekRequested.emit(position)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self._panning = True
+            self._pan_origin_x = event.position().x()
+            self._pan_origin_start = self.view_start_ms
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             self.marker_drag = self._marker_at(event.position().x())
             if self.marker_drag:
@@ -229,6 +263,15 @@ class WaveformTimeline(QWidget):
             event.accept()
 
     def mouseMoveEvent(self, event):
+        if self._panning:
+            from waveform_view import clamp_view_start
+            span = self.duration_ms / max(1.0, self.zoom)
+            delta_ms = (self._pan_origin_x - event.position().x()) * span / max(1, self.width()-1)
+            self.view_start_ms = clamp_view_start(
+                self._pan_origin_start + delta_ms, self.duration_ms, self.zoom)
+            self.update()
+            event.accept()
+            return
         if self.marker_drag:
             self._move_marker(event.position().x())
         elif self.dragging:
@@ -238,6 +281,11 @@ class WaveformTimeline(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self._panning = False
+            self.setCursor(Qt.PointingHandCursor)
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             if self.marker_drag:
                 self._move_marker(event.position().x())
@@ -248,59 +296,78 @@ class WaveformTimeline(QWidget):
             event.accept()
 
     def paintEvent(self, event):
+        from waveform_view import time_at_pixel, pixel_at_time
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
         w, h = self.width(), self.height()
-        painter.fillRect(self.rect(), QColor('#101a26'))
-        painter.setPen(QPen(QColor('#2c4153'), 1))
+        painter.fillRect(self.rect(), QColor('#0d1b2b'))
+        painter.setPen(QPen(QColor('#28445b'), 1))
         painter.drawRect(0, 0, w-1, h-1)
-        # Time labels occupy the top 17 px; waveform occupies the remaining area.
+
+        # Digital time ruler, showing absolute timestamps even when zoomed.
         if self.duration_ms:
-            minutes = self.duration_ms / 60000.0
-            step = 10 if minutes <= 4 else (30 if minutes <= 12 else 60)
-            for t in range(0, int(self.duration_ms / 1000) + 1, step):
-                x = int(t * 1000 / self.duration_ms * (w-1))
-                painter.setPen(QColor('#496276'))
+            view_end = min(self.duration_ms, self.view_start_ms + self.duration_ms/max(1.0, self.zoom))
+            visible_seconds = max(0.1, (view_end-self.view_start_ms) / 1000.0)
+            steps = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800)
+            spacing = next((t for t in steps if visible_seconds/t <= max(2, w//76)), steps[-1])
+            first = math.ceil(self.view_start_ms/1000/spacing)*spacing
+            for t in range(int(first), int(view_end/1000)+1, spacing):
+                x = round(pixel_at_time(t*1000, w, self.duration_ms, self.zoom, self.view_start_ms))
+                if not 0 <= x < w:
+                    continue
+                painter.setPen(QPen(QColor('#244562'), 1))
                 painter.drawLine(x, 17, x, h-2)
-                painter.setPen(QColor('#9bb6c8'))
+                painter.setPen(QColor('#95bdda'))
                 painter.drawText(x+3, 12, f'{t//60}:{t%60:02d}')
-        if self.peaks:
-            mid = (h+18)//2
+
+        # Thin symmetric blue digital bars with peak-envelope preservation
+        # while zoomed out. Never skip transients between adjacent pixels.
+        if self.peaks and self.duration_ms:
+            center = (h+18)//2
             half = max(2, (h-23)//2)
-            painter.setPen(QPen(QColor('#527b97'), 1))
-            n = len(self.peaks)
-            for x in range(w):
-                i = min(n-1, int(x*n/max(1,w)))
-                amp = max(1, int(self.peaks[i]*half))
-                painter.drawLine(x, mid-amp, x, mid+amp)
-        else:
-            painter.setPen(QColor('#70889a'))
+            count = len(self.peaks)
+            painter.setPen(QPen(QColor('#218dcc'), 1))
+            for x in range(max(1, w)):
+                t0 = time_at_pixel(x, w, self.duration_ms, self.zoom, self.view_start_ms)
+                t1 = time_at_pixel(min(w-1, x+1), w, self.duration_ms, self.zoom, self.view_start_ms)
+                low = min(count-1, int(t0/max(1,self.duration_ms)*count))
+                high = min(count, max(low+1, int(math.ceil(t1/max(1,self.duration_ms)*count))))
+                amplitude = max(self.peaks[low:high], default=0.0)
+                reach = max(1, min(half, round(amplitude*half)))
+                painter.drawLine(x, center-reach, x, center+reach)
+            painter.setPen(QPen(QColor('#62c7ff'), 1))
+            painter.drawLine(0, center, w-1, center)
+        elif not self.peaks:
+            painter.setPen(QColor('#7799b2'))
             painter.drawText(12, (h+18)//2, 'Waveform appears when audio is loaded')
-        # Loop region and inward-facing draggable bracket markers.
+
         if self.duration_ms:
             a = self._marker_x(self.in_ms) if self.in_ms is not None else None
             b = self._marker_x(self.out_ms) if self.out_ms is not None else None
             if a is not None and b is not None and b > a:
-                painter.fillRect(a, 18, b-a, max(0, h-20), QColor(123, 214, 255, 24))
+                lo, hi = max(0, a), min(w, b)
+                if hi > lo:
+                    painter.fillRect(lo, 18, hi-lo, max(0,h-20), QColor(65,174,238,32))
             painter.setRenderHint(QPainter.Antialiasing, True)
             for x, which in ((a, 'a'), (b, 'b')):
-                if x is None:
+                if x is None or x < 0 or x >= w:
                     continue
                 painter.setPen(QPen(QColor('#7bd6ff'), 2))
                 painter.drawLine(x, 18, x, h-3)
-                # IN: [ ; OUT: ] — tips point toward the selected loop.
                 tip = 9 if which == 'a' else -9
                 painter.drawLine(x, 19, x+tip, 19)
                 painter.drawLine(x, h-4, x+tip, h-4)
                 painter.setPen(QColor('#cceeff'))
-                painter.drawText(x+4 if which == 'a' else x-28, 12, 'IN' if which == 'a' else 'OUT')
+                painter.drawText(x+4 if which == 'a' else x-28, 12,
+                                 'IN' if which == 'a' else 'OUT')
             painter.setRenderHint(QPainter.Antialiasing, False)
-        if self.duration_ms:
-            x = int(min(1, self.position_ms / self.duration_ms) * (w-1))
-            painter.setPen(QPen(QColor('#7bd6ff'), 2))
-            painter.drawLine(x, 17, x, h-2)
-            painter.setBrush(QBrush(QColor('#7bd6ff')))
-            painter.drawEllipse(x-4, 14, 8, 8)
+            playhead = round(pixel_at_time(self.position_ms, w, self.duration_ms,
+                                           self.zoom, self.view_start_ms))
+            if 0 <= playhead < w:
+                painter.setPen(QPen(QColor('#a8e8ff'), 2))
+                painter.drawLine(playhead, 17, playhead, h-2)
+                painter.setBrush(QBrush(QColor('#9ae2ff')))
+                painter.drawEllipse(playhead-4, 14, 8, 8)
         painter.end()
 
 
