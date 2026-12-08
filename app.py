@@ -236,11 +236,10 @@ class WaveformTimeline(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
-        painter.fillRect(self.rect(), QColor('#101a26'))
-        painter.setPen(QPen(QColor('#2c4153'), 1))
-        painter.drawRect(0, 0, w-1, h-1)
+        # Flat, dark LED waveform canvas. Keep timeline interaction unchanged.
+        painter.fillRect(self.rect(), QColor('#080f1c'))
         # Time labels occupy the top 17 px; waveform occupies the remaining area.
         if self.duration_ms:
             minutes = self.duration_ms / 60000.0
@@ -252,14 +251,25 @@ class WaveformTimeline(QWidget):
                 painter.setPen(QColor('#9bb6c8'))
                 painter.drawText(x+3, 12, f'{t//60}:{t%60:02d}')
         if self.peaks:
+            # Rounded, separated blue LED pulses instead of a solid DAW waveform.
+            # Sample by screen-space bucket: shrinking the window does not lose
+            # transient peaks, and zoom/resizing doesn't affect playback timing.
             mid = (h+18)//2
-            half = max(2, (h-23)//2)
-            painter.setPen(QPen(QColor('#527b97'), 1))
-            n = len(self.peaks)
-            for x in range(w):
-                i = min(n-1, int(x*n/max(1,w)))
-                amp = max(1, int(self.peaks[i]*half))
-                painter.drawLine(x, mid-amp, x, mid+amp)
+            half = max(3, (h-29)//2)
+            count = len(self.peaks)
+            pitch = 7  # stable pixel distance between LED pillars
+            for x in range(4, max(5, w-3), pitch):
+                left = min(count-1, int(x * count / max(1, w)))
+                right = min(count, max(left+1, int((x+pitch) * count / max(1, w))))
+                peak = max(0.0, min(1.0, max(self.peaks[left:right])))
+                amp = max(2, int((peak ** 0.72) * half))
+                # Short pulses become baseline dots; attacks grow symmetrically.
+                outer = QPen(QColor(35, 122, 245, 35), 9, Qt.SolidLine, Qt.RoundCap)
+                inner = QPen(QColor(49, 146, 255, 75), 6, Qt.SolidLine, Qt.RoundCap)
+                core = QPen(QColor('#4eaaff'), 3, Qt.SolidLine, Qt.RoundCap)
+                for pen in (outer, inner, core):
+                    painter.setPen(pen)
+                    painter.drawLine(x, mid-amp, x, mid+amp)
         else:
             painter.setPen(QColor('#70889a'))
             painter.drawText(12, (h+18)//2, 'Waveform appears when audio is loaded')
