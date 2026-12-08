@@ -6,7 +6,7 @@ name: Build RiffLab Complete for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test]
+    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test, experimental/blue-led-ui-20261208]
     paths:
       - 'app.py'
       - '.github/workflows/windows-lite.yml'
@@ -229,7 +229,7 @@ jobs:
           Copy-Item vendor/bin/ffmpeg.exe "$root/bin/ffmpeg.exe"
           Copy-Item vendor/bin/ffprobe.exe "$root/bin/ffprobe.exe"
           @'
-          RiffLab Complete
+          RiffLab Experimental Blue LED UI - does NOT replace your stable installation
           1. Run RiffLab.exe.
           2. The RiffLabAI folder is included for stem separation and note analysis.
           3. Keep all files and folders together; AI model weights may download at first use.
@@ -249,9 +249,9 @@ jobs:
           echo Startup log: %~dp0startup-log.txt
           pause
           '@ | Set-Content "$root/START-DEBUG.bat"
-          Compress-Archive -Path "$root/*" -DestinationPath RiffLab-Complete-${{ github.run_number }}.zip -Force
+          Compress-Archive -Path "$root/*" -DestinationPath RiffLab-Experimental-BlueLED-${{ github.run_number }}.zip -Force
           Add-Type -AssemblyName System.IO.Compression
-          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path 'RiffLab-Complete-${{ github.run_number }}.zip').Path)
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path 'RiffLab-Experimental-BlueLED-${{ github.run_number }}.zip').Path)
           try {
             if (-not ($archive.Entries | Where-Object { $_.FullName -eq 'RiffLabAI/RiffLabAI.exe' -or $_.FullName -eq 'RiffLabAI\RiffLabAI.exe' })) {
               throw 'AI executable missing from final ZIP'
@@ -261,7 +261,7 @@ jobs:
       - name: Report actual download size and largest bundled files
         shell: pwsh
         run: |
-          $archive = 'RiffLab-Complete-${{ github.run_number }}.zip'
+          $archive = 'RiffLab-Experimental-BlueLED-${{ github.run_number }}.zip'
           $zip = Get-Item $archive
           Write-Host ("ZIP download: {0:N1} MB" -f ($zip.Length / 1MB))
           $root = 'dist/RiffLab'
@@ -275,6 +275,6 @@ jobs:
       - name: Upload Windows download
         uses: actions/upload-artifact@v4
         with:
-          name: RiffLab-Complete-${{ github.run_number }}
-          path: RiffLab-Complete-${{ github.run_number }}.zip
+          name: RiffLab-Experimental-BlueLED-${{ github.run_number }}
+          path: RiffLab-Experimental-BlueLED-${{ github.run_number }}.zip
           retention-days: 30
