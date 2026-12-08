@@ -1906,6 +1906,15 @@ class Window(QMainWindow):
         guitar_heading = QLabel('GUITAR  /  CHORD SHAPES')
         guitar_heading.setObjectName('mixerTitle')
         guitar_layout.addWidget(guitar_heading)
+        self.guitar_select = QComboBox()
+        self.guitar_select.addItem('Follow playback', '')
+        from guitar_chords import NOTES
+        for note in NOTES:
+            for quality in ('', 'm', '7', 'maj7', 'm7'):
+                self.guitar_select.addItem(note + quality, note + quality)
+        self.guitar_select.setToolTip('Follow the song or inspect any supported chord.')
+        self.guitar_select.currentIndexChanged.connect(self.update_guitar_selection)
+        guitar_layout.addWidget(self.guitar_select)
         self.guitar_diagram = GuitarChordDiagram()
         guitar_layout.addWidget(self.guitar_diagram)
         self.guitar_next = QLabel('Next: —')
@@ -2345,13 +2354,13 @@ class Window(QMainWindow):
         self.song_tabs.setVisible(self.song_tabs.count() > 0 and width > 0)
         self.song_tabs.setStyleSheet(
             'QTabBar#songTabs{background:transparent;border:0;}'
-            'QTabBar#songTabs::tab{min-width:125px;max-width:270px;'
+            'QTabBar#songTabs::tab{min-width:115px;max-width:250px;'
             f'min-height:{max(16, bar.height()-2)}px;'
-            'padding:0px 26px 0px 12px;margin:0px;border:0;'
-            'border-bottom:2px solid #33556d;border-radius:0px;'
-            'background:#172a3b;color:#cee4f1;}'
-            'QTabBar#songTabs::tab:hover:!selected{background:#29465d;color:#fff;}'
-            'QTabBar#songTabs::tab:selected{background:#245777;color:#fff;'
+            'padding:0px 23px 0px 12px;margin:0px;border:0;'
+            'border-right:1px solid #28465a;border-bottom:2px solid transparent;'
+            'border-radius:0px;background:#172634;color:#a8c4d6;}'
+            'QTabBar#songTabs::tab:hover:!selected{background:#213949;color:#eff8ff;}'
+            'QTabBar#songTabs::tab:selected{background:#213d50;color:#fff;'
             'border-bottom:2px solid #7bd6ff;}'
             'QTabBar#songTabs::close-button{border:0;background:transparent;}'
             'QTabBar#songTabs QToolButton{background:#132637;border:0;'
@@ -3386,6 +3395,12 @@ class Window(QMainWindow):
         if hasattr(self, 'now_playing'):
             # Preserve room for tabs and the tuner at small window sizes.
             self.now_playing.setFixedWidth(max(0, min(560, self.width() - 1090)))
+
+    def update_guitar_selection(self, *_):
+        if not hasattr(self, 'guitar_diagram'):
+            return
+        selected = self.guitar_select.currentData()
+        self.guitar_diagram.set_chord(selected or self.chord.text())
 
     def open_ultimate_guitar_lookup(self):
         """External comparison only; no scraping and no automatic validation."""
@@ -5227,7 +5242,8 @@ class Window(QMainWindow):
         """Match the current-note glass and horizontal accent to the grid."""
         self.chord.setText(name)
         if hasattr(self, 'guitar_diagram'):
-            self.guitar_diagram.set_chord(name)
+            selected = self.guitar_select.currentData() if hasattr(self, 'guitar_select') else None
+            self.guitar_diagram.set_chord(selected or name)
         accent = self._note_accent(name)
         self.chord.setStyleSheet(
             'font-size:24px;font-weight:800;color:#ffffff;'
