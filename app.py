@@ -1753,6 +1753,32 @@ class Window(QMainWindow):
         self.sidebar_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.sidebar_tabs.addTab(mixer_holder, 'Stem Mixer')
         self.sidebar_tabs.addTab(library_page, 'Library')
+        playlist_page = QWidget()
+        playlist_layout = QVBoxLayout(playlist_page)
+        playlist_layout.setContentsMargins(8, 8, 8, 8)
+        playlist_layout.setSpacing(7)
+        self.playlist_picker = QComboBox()
+        self.playlist_picker.setToolTip('Choose a saved playlist')
+        self.playlist_picker.currentIndexChanged.connect(self.refresh_playlist_songs)
+        playlist_layout.addWidget(self.playlist_picker)
+        self.playlist_songs = QListWidget()
+        self.playlist_songs.setToolTip('Double-click to open the selected project')
+        self.playlist_songs.itemDoubleClicked.connect(self.open_playlist_song)
+        playlist_layout.addWidget(self.playlist_songs, 1)
+        playlist_actions = QHBoxLayout()
+        self.playlist_new = QPushButton('+ New')
+        self.playlist_new.clicked.connect(self.create_playlist)
+        self.playlist_add = QPushButton('Add song')
+        self.playlist_add.setToolTip('Add the selected Library song or current project')
+        self.playlist_add.clicked.connect(self.add_to_playlist)
+        self.playlist_remove = QPushButton('Remove')
+        self.playlist_remove.clicked.connect(self.remove_from_playlist)
+        for action in (self.playlist_new, self.playlist_add, self.playlist_remove):
+            playlist_actions.addWidget(action)
+        playlist_layout.addLayout(playlist_actions)
+        self.sidebar_tabs.addTab(playlist_page, 'Playlists')
+        self.sidebar_tabs.setTabIcon(2, qta.icon('fa5s.list', color='#7bd6ff'))
+        self.refresh_playlists()
         self.sidebar_tabs.setTabIcon(0, qta.icon('fa5s.sliders-h', color='#7bd6ff'))
         self.sidebar_tabs.setTabIcon(1, qta.icon('fa5s.book', color='#7bd6ff'))
         self.sidebar_tabs.setCurrentIndex(0)
@@ -2309,6 +2335,14 @@ class Window(QMainWindow):
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            db.execute("CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS playlist_songs (
+                playlist_id INTEGER NOT NULL,
+                project_path TEXT NOT NULL,
+                added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (playlist_id, project_path),
+                FOREIGN KEY (playlist_id) REFERENCES playlists(id)
+            )""")
 
     def get_library_metadata(self, path):
         if not path:
@@ -2398,6 +2432,87 @@ class Window(QMainWindow):
         self.library_table.setSortingEnabled(False)
         self.library_summary.setText(
             f'{len(rows)} songs · Double-click or drag to open')
+
+    def refresh_playlists(self):
+        if not hasattr(self, 'playlist_picker'):
+            return
+        selected = self.playlist_picker.currentData()
+        with sqlite3.connect(self.library_db) as db:
+            rows = db.execute('SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE').fetchall()
+        self.playlist_picker.blockSignals(True)
+        self.playlist_picker.clear()
+        for pid, name in rows:
+            self.playlist_picker.addItem(name, pid)
+        if selected is not None:
+            index = self.playlist_picker.findData(selected)
+            if index >= 0:
+                self.playlist_picker.setCurrentIndex(index)
+        self.playlist_picker.blockSignals(False)
+        self.refresh_playlist_songs()
+
+    def create_playlist(self):
+        name, ok = QInputDialog.getText(self, 'New playlist', 'Playlist name:')
+        if not ok or not name.strip():
+            return
+        with sqlite3.connect(self.library_db) as db:
+            try:
+                db.execute('INSERT INTO playlists(name) VALUES (?)', (name.strip(),))
+            except sqlite3.IntegrityError:
+                QMessageBox.information(self, 'Playlist exists', 'Choose a different name.')
+                return
+        self.refresh_playlists()
+        self.playlist_picker.setCurrentIndex(self.playlist_picker.findText(name.strip()))
+
+    def refresh_playlist_songs(self, *_):
+        if not hasattr(self, 'playlist_songs'):
+            return
+        self.playlist_songs.clear()
+        pid = self.playlist_picker.currentData()
+        if pid is None:
+            return
+        with sqlite3.connect(self.library_db) as db:
+            rows = db.execute("""SELECT p.project_path, COALESCE(s.title, '') 
+                FROM playlist_songs p LEFT JOIN songs s ON s.project_path=p.project_path
+                WHERE p.playlist_id=? ORDER BY p.added_at, p.rowid""", (pid,)).fetchall()
+        for path, title in rows:
+            from PySide6.QtWidgets import QListWidgetItem
+            item = QListWidgetItem(title or Path(path).stem)
+            item.setData(Qt.UserRole, path)
+            item.setToolTip(path)
+            self.playlist_songs.addItem(item)
+
+    def add_to_playlist(self):
+        pid = self.playlist_picker.currentData()
+        if pid is None:
+            self.create_playlist()
+            pid = self.playlist_picker.currentData()
+            if pid is None:
+                return
+        path = self.selected_library_path() or self.project_file
+        if not path or not Path(path).is_file():
+            QMessageBox.information(self, 'Add to playlist', 'Select a saved song in Library first.')
+            return
+        path = str(Path(path).resolve())
+        with sqlite3.connect(self.library_db) as db:
+            db.execute('INSERT OR IGNORE INTO playlist_songs(playlist_id,project_path) VALUES (?,?)', (pid,path))
+        self.refresh_playlist_songs()
+
+    def remove_from_playlist(self):
+        pid = self.playlist_picker.currentData()
+        item = self.playlist_songs.currentItem()
+        if pid is None or item is None:
+            return
+        with sqlite3.connect(self.library_db) as db:
+            db.execute('DELETE FROM playlist_songs WHERE playlist_id=? AND project_path=?',
+                       (pid, item.data(Qt.UserRole)))
+        self.refresh_playlist_songs()
+
+    def open_playlist_song(self, item):
+        path = item.data(Qt.UserRole)
+        if not path or not Path(path).is_file():
+            QMessageBox.warning(self, 'Missing song', 'The saved project is no longer at this location.')
+            return
+        self.load_project(path)
 
     def show_library_context_menu(self, pos):
         """Right-click actions for the song actually under the cursor."""
@@ -2691,6 +2806,7 @@ class Window(QMainWindow):
             temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
             temp.replace(path)
             self.project_file = str(path)
+            self.remember_song_tab(path)
             self.song_metadata = dict(metadata)
             self.update_now_playing()
             self.remember_project(path)
@@ -2761,6 +2877,8 @@ class Window(QMainWindow):
             self.display_times = []
             self.beat_times = []
             self.render_grid()
+            self.waveform.set_waveform([])
+            self.waveform.set_duration(0)
         elif self.project_file:
             self.remember_song_tab(self.project_file)
 
