@@ -25,7 +25,7 @@ from realtime_audio import LiveStemPlayer
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget, QScrollArea, QSpinBox, QGridLayout, QComboBox, QSizePolicy, QTabWidget, QTabBar, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QFormLayout, QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSplitterHandle, QInputDialog, QMenu
+    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget, QScrollArea, QSpinBox, QGridLayout, QComboBox, QSizePolicy, QTabWidget, QTabBar, QTableWidget, QTableWidgetItem, QListWidget, QHeaderView, QDialog, QFormLayout, QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSplitterHandle, QInputDialog, QMenu
 )
 
 def loop_boundary_icon(which):
@@ -264,12 +264,8 @@ class WaveformTimeline(QWidget):
                 peak = max(0.0, min(1.0, max(self.peaks[left:right])))
                 amp = max(2, int((peak ** 0.72) * half))
                 # Short pulses become baseline dots; attacks grow symmetrically.
-                outer = QPen(QColor(35, 122, 245, 35), 9, Qt.SolidLine, Qt.RoundCap)
-                inner = QPen(QColor(49, 146, 255, 75), 6, Qt.SolidLine, Qt.RoundCap)
-                core = QPen(QColor('#4eaaff'), 3, Qt.SolidLine, Qt.RoundCap)
-                for pen in (outer, inner, core):
-                    painter.setPen(pen)
-                    painter.drawLine(x, mid-amp, x, mid+amp)
+                painter.setPen(QPen(QColor('#368df2'), 3, Qt.SolidLine, Qt.RoundCap))
+                painter.drawLine(x, mid-amp, x, mid+amp)
         else:
             painter.setPen(QColor('#70889a'))
             painter.drawText(12, (h+18)//2, 'Waveform appears when audio is loaded')
@@ -709,6 +705,8 @@ class Window(QMainWindow):
         self.tuner_last = 0.0
         self._tuner_display_cents = None
         self.project_file = None
+        self._song_tab_paths = []
+        self._changing_song_tab = False
         self._pending_project = None
         self.library_db = ROOT / "library.sqlite3"
         self.init_library()
@@ -820,6 +818,18 @@ class Window(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName('mainTabs')
         outer.addWidget(project_header, 0)
+        self.song_tabs = QTabBar()
+        self.song_tabs.setObjectName('songWorkspaceTabs')
+        self.song_tabs.setMovable(True)
+        self.song_tabs.setTabsClosable(True)
+        self.song_tabs.setExpanding(False)
+        self.song_tabs.setUsesScrollButtons(True)
+        self.song_tabs.setElideMode(Qt.ElideRight)
+        self.song_tabs.currentChanged.connect(self.activate_song_tab)
+        self.song_tabs.tabCloseRequested.connect(self.close_song_tab)
+        self.song_tabs.tabMoved.connect(self.move_song_tab)
+        self.song_tabs.hide()
+        outer.addWidget(self.song_tabs, 0)
         outer.addWidget(self.tabs, 1)
         def tab_page(name):
             page = QWidget()
@@ -1307,7 +1317,7 @@ class Window(QMainWindow):
         options = analysis_options
         options.addWidget(QLabel('♮ Transpose'))
         self.transpose = QSpinBox()
-        self.transpose.setMinimumWidth(92)
+        self.transpose.setMinimumWidth(114)
         self.transpose.setRange(-12, 12)
         self.transpose.setValue(0)
         self.transpose.setSuffix(' st')
@@ -1323,7 +1333,7 @@ class Window(QMainWindow):
         options.addWidget(self.tuning_advice)
         options = playback_options
         self.grid_bpm = QSpinBox()
-        self.grid_bpm.setFixedWidth(62)
+        self.grid_bpm.setFixedWidth(88)
         self.grid_bpm.setRange(40, 250)
         self.grid_bpm.setValue(130)
         self.grid_bpm.valueChanged.connect(self.bpm_changed)
@@ -1350,7 +1360,7 @@ class Window(QMainWindow):
         options.addSpacing(12)
         options.addWidget(QLabel('◷ Lookahead'))
         self.chord_lookahead = QSpinBox()
-        self.chord_lookahead.setMinimumWidth(110)
+        self.chord_lookahead.setMinimumWidth(120)
         self.chord_lookahead.setRange(0, 500)
         self.chord_lookahead.setSingleStep(25)
         self.chord_lookahead.setSuffix(' ms')
@@ -1909,6 +1919,10 @@ class Window(QMainWindow):
           QLabel#menuAppTitle{color:#a5e5ff;font-family:'Bahnschrift','Segoe UI';font-weight:700;font-size:15px}
           QTabWidget#mainTabs::pane{border:1px solid #293f52;border-radius:4px;background:#111923}
           QTabBar#mainTabBar{background:#111923}
+          QTabBar#songWorkspaceTabs{background:#101b28;border:0;border-bottom:1px solid #294154}
+          QTabBar#songWorkspaceTabs::tab{margin:3px 4px 3px 0;padding:7px 22px 7px 12px;min-width:105px;max-width:225px;border:1px solid #28465b;border-radius:0;background:#172b3b;color:#b9cddd}
+          QTabBar#songWorkspaceTabs::tab:selected{background:#25465e;border-bottom:2px solid #70c4fa;color:#f2faff}
+          QTabBar#songWorkspaceTabs::tab:hover:!selected{background:#203c50}
           QTabBar#headerWorkspaceTabs{background:transparent}
           QTabBar#headerWorkspaceTabs::tab{padding:7px 13px;min-width:74px;margin-right:6px;border:1px solid #25455c;border-bottom:2px solid transparent;border-radius:0;background:#122638;color:#c9dae6}
           QTabBar#headerWorkspaceTabs::tab:selected{background:#254d6d;color:#e8f6ff;border-bottom:2px solid #7bd6ff}
@@ -2687,6 +2701,69 @@ class Window(QMainWindow):
             QMessageBox.warning(self, 'Save project', str(exc))
         return False
 
+    def move_song_tab(self, source, destination):
+        if 0 <= source < len(self._song_tab_paths) and 0 <= destination < len(self._song_tab_paths):
+            self._song_tab_paths.insert(destination, self._song_tab_paths.pop(source))
+
+    def remember_song_tab(self, path):
+        """Keep projects as switchable tabs; one audio engine is loaded at a time."""
+        if not path or not hasattr(self, 'song_tabs'):
+            return
+        path = str(Path(path).resolve())
+        if path not in self._song_tab_paths:
+            self._song_tab_paths.append(path)
+            self.song_tabs.blockSignals(True)
+            index = self.song_tabs.addTab(Path(path).stem)
+            self.song_tabs.setTabToolTip(index, path)
+            self.song_tabs.blockSignals(False)
+        index = self._song_tab_paths.index(path)
+        self.song_tabs.blockSignals(True)
+        self.song_tabs.setCurrentIndex(index)
+        self.song_tabs.blockSignals(False)
+        self.song_tabs.setVisible(bool(self._song_tab_paths))
+
+    def activate_song_tab(self, index):
+        if self._changing_song_tab or not (0 <= index < len(self._song_tab_paths)):
+            return
+        path = self._song_tab_paths[index]
+        if self.project_file and str(Path(self.project_file).resolve()) == path:
+            return
+        self._changing_song_tab = True
+        try:
+            self.load_project(path)
+            if not self.project_file or str(Path(self.project_file).resolve()) != path:
+                self.remember_song_tab(self.project_file)
+        finally:
+            self._changing_song_tab = False
+
+    def close_song_tab(self, index):
+        if not (0 <= index < len(self._song_tab_paths)):
+            return
+        closing = self._song_tab_paths[index]
+        current = bool(self.project_file and str(Path(self.project_file).resolve()) == closing)
+        if current and not self._confirm_unsaved_changes():
+            return
+        self.song_tabs.blockSignals(True)
+        self.song_tabs.removeTab(index)
+        self._song_tab_paths.pop(index)
+        self.song_tabs.blockSignals(False)
+        self.song_tabs.setVisible(bool(self._song_tab_paths))
+        if current and self._song_tab_paths:
+            self.load_project(self._song_tab_paths[min(index, len(self._song_tab_paths)-1)])
+        elif current:
+            self.stop_live()
+            self.player.stop()
+            self.project_file = None
+            self.song_metadata = {}
+            self.update_now_playing()
+            self.chord_data = []
+            self.display_chords = []
+            self.display_times = []
+            self.beat_times = []
+            self.render_grid()
+        elif self.project_file:
+            self.remember_song_tab(self.project_file)
+
     def open_project(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Open RiffLab Project',
                                               str(ROOT / 'projects'), 'RiffLab Projects (*.riff)')
@@ -2750,6 +2827,7 @@ class Window(QMainWindow):
         self._restore_project_settings(data)
         self.sync_all_export_mixer()
         self.project_file = str(path)
+        self.remember_song_tab(path)
         self.remember_project(path)
         self.index_library_project(path, data, played=True)
         self.tabs.setCurrentIndex(0)
