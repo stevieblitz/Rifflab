@@ -136,6 +136,29 @@ class ScrollingSongTitle(QWidget):
         painter.end()
 
 
+class ArrowSpinBox(QSpinBox):
+    """Keep up/down indicators legible in the dark theme."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isEnabled():
+            return
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPolygonF
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor('#b6dfff'))
+        # Draw on top of Qt's native spin subcontrols without replacing
+        # their actual input and repeat-on-hold behavior.
+        x = self.width() - 10
+        for y, up in ((self.height() * 0.26, True), (self.height() * 0.74, False)):
+            triangle = ((x-4,y+2),(x+4,y+2),(x,y-2)) if up else (
+                (x-4,y-2),(x+4,y-2),(x,y+2))
+            painter.drawPolygon(QPolygonF([QPointF(px,py) for px,py in triangle]))
+        painter.end()
+
+
 class WaveformTimeline(QWidget):
     """Clickable, draggable audio waveform with live playhead and seek preview."""
     seekRequested = Signal(int)
@@ -869,7 +892,7 @@ class Window(QMainWindow):
                                       'Drop D', 'Drop C#', 'Drop C', 'Other'])
         self.library_tuning.currentIndexChanged.connect(self.refresh_library)
         advanced_filters.addWidget(self.library_tuning)
-        self.library_min_bpm = QSpinBox()
+        self.library_min_bpm = ArrowSpinBox()
         self.library_min_bpm.setRange(0, 300)
         self.library_min_bpm.setValue(0)
         self.library_min_bpm.setPrefix('From ')
@@ -878,7 +901,7 @@ class Window(QMainWindow):
         bpm_filter_row = QHBoxLayout()
         bpm_filter_row.setSpacing(5)
         bpm_filter_row.addWidget(self.library_min_bpm)
-        self.library_max_bpm = QSpinBox()
+        self.library_max_bpm = ArrowSpinBox()
         self.library_max_bpm.setRange(0, 300)
         self.library_max_bpm.setValue(300)
         self.library_max_bpm.setPrefix('To ')
@@ -1316,7 +1339,7 @@ class Window(QMainWindow):
         # Tuning belongs inline with the main analysis actions at the top.
         options = analysis_options
         options.addWidget(QLabel('♮ Transpose'))
-        self.transpose = QSpinBox()
+        self.transpose = ArrowSpinBox()
         self.transpose.setMinimumWidth(114)
         self.transpose.setRange(-12, 12)
         self.transpose.setValue(0)
@@ -1332,7 +1355,7 @@ class Window(QMainWindow):
         self.tuning_advice.setAccessibleName('Open optional tuning advice')
         options.addWidget(self.tuning_advice)
         options = playback_options
-        self.grid_bpm = QSpinBox()
+        self.grid_bpm = ArrowSpinBox()
         self.grid_bpm.setFixedWidth(88)
         self.grid_bpm.setRange(40, 250)
         self.grid_bpm.setValue(130)
@@ -1359,7 +1382,7 @@ class Window(QMainWindow):
         options.addWidget(self.follow)
         options.addSpacing(12)
         options.addWidget(QLabel('◷ Lookahead'))
-        self.chord_lookahead = QSpinBox()
+        self.chord_lookahead = ArrowSpinBox()
         self.chord_lookahead.setMinimumWidth(120)
         self.chord_lookahead.setRange(0, 500)
         self.chord_lookahead.setSingleStep(25)
@@ -1766,13 +1789,19 @@ class Window(QMainWindow):
         self.playlist_songs.itemDoubleClicked.connect(self.open_playlist_song)
         playlist_layout.addWidget(self.playlist_songs, 1)
         playlist_actions = QHBoxLayout()
-        self.playlist_new = QPushButton('+ New')
+        self.playlist_new = QPushButton('New')
+        self.playlist_new.setIcon(qta.icon('fa5s.plus', color='#7bd6ff'))
         self.playlist_new.clicked.connect(self.create_playlist)
         self.playlist_add = QPushButton('Add song')
+        self.playlist_add.setIcon(qta.icon('fa5s.plus-circle', color='#7bd6ff'))
         self.playlist_add.setToolTip('Add the selected Library song or current project')
         self.playlist_add.clicked.connect(self.add_to_playlist)
         self.playlist_remove = QPushButton('Remove')
+        self.playlist_remove.setIcon(qta.icon('fa5s.minus-circle', color='#7bd6ff'))
         self.playlist_remove.clicked.connect(self.remove_from_playlist)
+        for action in (self.playlist_new, self.playlist_add, self.playlist_remove):
+            action.setIconSize(QSize(14, 14))
+            action.setMinimumHeight(28)
         for action in (self.playlist_new, self.playlist_add, self.playlist_remove):
             playlist_actions.addWidget(action)
         playlist_layout.addLayout(playlist_actions)
@@ -1971,7 +2000,11 @@ class Window(QMainWindow):
           QPushButton:hover{background:#366b9a}
           QPushButton[transportIcon='true']{padding:2px;min-width:30px;min-height:28px;max-height:30px}
           QPushButton:disabled{background:#28333e;color:#7d8a96;border-color:#34404c}
-          QLineEdit,QComboBox,QSpinBox{padding:5px;background:#202d3b;border:1px solid #34475c;border-radius:4px}
+          QLineEdit,QComboBox,QSpinBox{padding:5px;background:#202d3b;border:1px solid #34475c;border-radius:0px}
+          QSpinBox{padding-right:23px}
+          QSpinBox::up-button{background:#243d52;border:0;border-left:1px solid #405a70;subcontrol-origin:border;subcontrol-position:top right;width:19px}
+          QSpinBox::down-button{background:#243d52;border:0;border-left:1px solid #405a70;border-top:1px solid #405a70;subcontrol-origin:border;subcontrol-position:bottom right;width:19px}
+          QSpinBox::up-arrow,QSpinBox::down-arrow{width:0;height:0}
           QScrollArea{border:0}
           QCheckBox{spacing:5px}
           QWidget#stemPanel{background:#172431;border:1px solid #33485d;border-radius:6px}
