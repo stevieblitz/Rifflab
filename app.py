@@ -25,7 +25,7 @@ from realtime_audio import LiveStemPlayer
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget, QScrollArea, QSpinBox, QGridLayout, QComboBox, QSizePolicy, QTabWidget, QTabBar, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QFormLayout, QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSplitterHandle, QInputDialog, QMenu
+    QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget, QScrollArea, QSpinBox, QGridLayout, QComboBox, QSizePolicy, QTabWidget, QTabBar, QTableWidget, QTableWidgetItem, QListWidget, QHeaderView, QDialog, QFormLayout, QDialogButtonBox, QDoubleSpinBox, QAbstractItemView, QSplitter, QSplitterHandle, QInputDialog, QMenu
 )
 
 def loop_boundary_icon(which):
@@ -136,6 +136,29 @@ class ScrollingSongTitle(QWidget):
         painter.end()
 
 
+class ArrowSpinBox(QSpinBox):
+    """Keep up/down indicators legible in the dark theme."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isEnabled():
+            return
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPolygonF
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor('#b6dfff'))
+        # Draw on top of Qt's native spin subcontrols without replacing
+        # their actual input and repeat-on-hold behavior.
+        x = self.width() - 10
+        for y, up in ((self.height() * 0.26, True), (self.height() * 0.74, False)):
+            triangle = ((x-4,y+2),(x+4,y+2),(x,y-2)) if up else (
+                (x-4,y-2),(x+4,y-2),(x,y+2))
+            painter.drawPolygon(QPolygonF([QPointF(px,py) for px,py in triangle]))
+        painter.end()
+
+
 class WaveformTimeline(QWidget):
     """Clickable, draggable audio waveform with live playhead and seek preview."""
     seekRequested = Signal(int)
@@ -236,11 +259,10 @@ class WaveformTimeline(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
-        painter.fillRect(self.rect(), QColor('#101a26'))
-        painter.setPen(QPen(QColor('#2c4153'), 1))
-        painter.drawRect(0, 0, w-1, h-1)
+        # Flat, dark LED waveform canvas. Keep timeline interaction unchanged.
+        painter.fillRect(self.rect(), QColor('#080f1c'))
         # Time labels occupy the top 17 px; waveform occupies the remaining area.
         if self.duration_ms:
             minutes = self.duration_ms / 60000.0
@@ -252,13 +274,20 @@ class WaveformTimeline(QWidget):
                 painter.setPen(QColor('#9bb6c8'))
                 painter.drawText(x+3, 12, f'{t//60}:{t%60:02d}')
         if self.peaks:
+            # Rounded, separated blue LED pulses instead of a solid DAW waveform.
+            # Sample by screen-space bucket: shrinking the window does not lose
+            # transient peaks, and zoom/resizing doesn't affect playback timing.
             mid = (h+18)//2
-            half = max(2, (h-23)//2)
-            painter.setPen(QPen(QColor('#527b97'), 1))
-            n = len(self.peaks)
-            for x in range(w):
-                i = min(n-1, int(x*n/max(1,w)))
-                amp = max(1, int(self.peaks[i]*half))
+            half = max(3, (h-29)//2)
+            count = len(self.peaks)
+            pitch = 7  # stable pixel distance between LED pillars
+            for x in range(4, max(5, w-3), pitch):
+                left = min(count-1, int(x * count / max(1, w)))
+                right = min(count, max(left+1, int((x+pitch) * count / max(1, w))))
+                peak = max(0.0, min(1.0, max(self.peaks[left:right])))
+                amp = max(2, int((peak ** 0.72) * half))
+                # Short pulses become baseline dots; attacks grow symmetrically.
+                painter.setPen(QPen(QColor('#368df2'), 3, Qt.SolidLine, Qt.RoundCap))
                 painter.drawLine(x, mid-amp, x, mid+amp)
         else:
             painter.setPen(QColor('#70889a'))
@@ -699,6 +728,8 @@ class Window(QMainWindow):
         self.tuner_last = 0.0
         self._tuner_display_cents = None
         self.project_file = None
+        self._song_tab_paths = []
+        self._changing_song_tab = False
         self._pending_project = None
         self.library_db = ROOT / "library.sqlite3"
         self.init_library()
@@ -810,6 +841,18 @@ class Window(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setObjectName('mainTabs')
         outer.addWidget(project_header, 0)
+        self.song_tabs = QTabBar()
+        self.song_tabs.setObjectName('songWorkspaceTabs')
+        self.song_tabs.setMovable(True)
+        self.song_tabs.setTabsClosable(True)
+        self.song_tabs.setExpanding(False)
+        self.song_tabs.setUsesScrollButtons(True)
+        self.song_tabs.setElideMode(Qt.ElideRight)
+        self.song_tabs.currentChanged.connect(self.activate_song_tab)
+        self.song_tabs.tabCloseRequested.connect(self.close_song_tab)
+        self.song_tabs.tabMoved.connect(self.move_song_tab)
+        self.song_tabs.hide()
+        outer.addWidget(self.song_tabs, 0)
         outer.addWidget(self.tabs, 1)
         def tab_page(name):
             page = QWidget()
@@ -849,7 +892,7 @@ class Window(QMainWindow):
                                       'Drop D', 'Drop C#', 'Drop C', 'Other'])
         self.library_tuning.currentIndexChanged.connect(self.refresh_library)
         advanced_filters.addWidget(self.library_tuning)
-        self.library_min_bpm = QSpinBox()
+        self.library_min_bpm = ArrowSpinBox()
         self.library_min_bpm.setRange(0, 300)
         self.library_min_bpm.setValue(0)
         self.library_min_bpm.setPrefix('From ')
@@ -858,7 +901,7 @@ class Window(QMainWindow):
         bpm_filter_row = QHBoxLayout()
         bpm_filter_row.setSpacing(5)
         bpm_filter_row.addWidget(self.library_min_bpm)
-        self.library_max_bpm = QSpinBox()
+        self.library_max_bpm = ArrowSpinBox()
         self.library_max_bpm.setRange(0, 300)
         self.library_max_bpm.setValue(300)
         self.library_max_bpm.setPrefix('To ')
@@ -1296,8 +1339,8 @@ class Window(QMainWindow):
         # Tuning belongs inline with the main analysis actions at the top.
         options = analysis_options
         options.addWidget(QLabel('♮ Transpose'))
-        self.transpose = QSpinBox()
-        self.transpose.setMinimumWidth(92)
+        self.transpose = ArrowSpinBox()
+        self.transpose.setMinimumWidth(114)
         self.transpose.setRange(-12, 12)
         self.transpose.setValue(0)
         self.transpose.setSuffix(' st')
@@ -1312,8 +1355,8 @@ class Window(QMainWindow):
         self.tuning_advice.setAccessibleName('Open optional tuning advice')
         options.addWidget(self.tuning_advice)
         options = playback_options
-        self.grid_bpm = QSpinBox()
-        self.grid_bpm.setFixedWidth(62)
+        self.grid_bpm = ArrowSpinBox()
+        self.grid_bpm.setFixedWidth(88)
         self.grid_bpm.setRange(40, 250)
         self.grid_bpm.setValue(130)
         self.grid_bpm.valueChanged.connect(self.bpm_changed)
@@ -1339,8 +1382,8 @@ class Window(QMainWindow):
         options.addWidget(self.follow)
         options.addSpacing(12)
         options.addWidget(QLabel('◷ Lookahead'))
-        self.chord_lookahead = QSpinBox()
-        self.chord_lookahead.setMinimumWidth(110)
+        self.chord_lookahead = ArrowSpinBox()
+        self.chord_lookahead.setMinimumWidth(120)
         self.chord_lookahead.setRange(0, 500)
         self.chord_lookahead.setSingleStep(25)
         self.chord_lookahead.setSuffix(' ms')
@@ -1384,10 +1427,10 @@ class Window(QMainWindow):
         self.chord_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.grid_host = QWidget()
         self.chord_grid = QGridLayout(self.grid_host)
-        self.chord_grid.setContentsMargins(5, 3, 12, 5)
+        self.chord_grid.setContentsMargins(2, 2, 8, 4)
         self.chord_grid.setHorizontalSpacing(0)
-        self.chord_grid.setVerticalSpacing(5)
-        self.chord_grid.setSpacing(5)
+        self.chord_grid.setVerticalSpacing(2)
+        self.chord_grid.setSpacing(2)
         self.chord_grid.setAlignment(Qt.AlignTop)
         # Keep the note rows' intrinsic height when the scroll area is resized.
         self.grid_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
@@ -1726,11 +1769,45 @@ class Window(QMainWindow):
         self.tabs.insertTab(1, QWidget(), 'Library')  # Compatibility for saved tab IDs.
         self.sidebar_tabs = QTabWidget()
         self.sidebar_tabs.setObjectName('sidebarTabs')
+        self.sidebar_tabs.tabBar().setUsesScrollButtons(True)
+        self.sidebar_tabs.tabBar().setElideMode(Qt.ElideRight)
         self.sidebar_tabs.setMinimumWidth(235)
         self.sidebar_tabs.setMaximumWidth(460)
         self.sidebar_tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.sidebar_tabs.addTab(mixer_holder, 'Stem Mixer')
         self.sidebar_tabs.addTab(library_page, 'Library')
+        playlist_page = QWidget()
+        playlist_layout = QVBoxLayout(playlist_page)
+        playlist_layout.setContentsMargins(8, 8, 8, 8)
+        playlist_layout.setSpacing(7)
+        self.playlist_picker = QComboBox()
+        self.playlist_picker.setToolTip('Choose a saved playlist')
+        self.playlist_picker.currentIndexChanged.connect(self.refresh_playlist_songs)
+        playlist_layout.addWidget(self.playlist_picker)
+        self.playlist_songs = QListWidget()
+        self.playlist_songs.setToolTip('Double-click to open the selected project')
+        self.playlist_songs.itemDoubleClicked.connect(self.open_playlist_song)
+        playlist_layout.addWidget(self.playlist_songs, 1)
+        playlist_actions = QHBoxLayout()
+        self.playlist_new = QPushButton('New')
+        self.playlist_new.setIcon(qta.icon('fa5s.plus', color='#7bd6ff'))
+        self.playlist_new.clicked.connect(self.create_playlist)
+        self.playlist_add = QPushButton('Add song')
+        self.playlist_add.setIcon(qta.icon('fa5s.plus-circle', color='#7bd6ff'))
+        self.playlist_add.setToolTip('Add the selected Library song or current project')
+        self.playlist_add.clicked.connect(self.add_to_playlist)
+        self.playlist_remove = QPushButton('Remove')
+        self.playlist_remove.setIcon(qta.icon('fa5s.minus-circle', color='#7bd6ff'))
+        self.playlist_remove.clicked.connect(self.remove_from_playlist)
+        for action in (self.playlist_new, self.playlist_add, self.playlist_remove):
+            action.setIconSize(QSize(14, 14))
+            action.setMinimumHeight(28)
+        for action in (self.playlist_new, self.playlist_add, self.playlist_remove):
+            playlist_actions.addWidget(action)
+        playlist_layout.addLayout(playlist_actions)
+        self.sidebar_tabs.addTab(playlist_page, 'Playlists')
+        self.sidebar_tabs.setTabIcon(2, qta.icon('fa5s.list', color='#7bd6ff'))
+        self.refresh_playlists()
         self.sidebar_tabs.setTabIcon(0, qta.icon('fa5s.sliders-h', color='#7bd6ff'))
         self.sidebar_tabs.setTabIcon(1, qta.icon('fa5s.book', color='#7bd6ff'))
         self.sidebar_tabs.setCurrentIndex(0)
@@ -1882,7 +1959,7 @@ class Window(QMainWindow):
           QWidget#projectHeader{background:#111923;border:none}
           QWidget#nowPlayingTitle{background:transparent;border:none}
           QWidget#analysisToolbar{background:#111923;border:1px solid #304559;border-radius:5px}
-          QWidget#noteGridPanel{background:#111923;border:1px solid #304559;border-radius:5px}
+          QWidget#noteGridPanel{background:#111923;border:1px solid #304559;border-radius:0px}
           QScrollArea#noteGridScroll{background:#111923;border:0}
           QScrollArea#noteGridScroll QWidget#qt_scrollarea_viewport{background:#111923}
           QPushButton[gridModeButton='true']{background:#1c2d3d;border:1px solid #34536d;border-radius:3px;color:#a7bfd0;padding:2px 5px;font-weight:600}
@@ -1897,8 +1974,12 @@ class Window(QMainWindow):
           QLabel#menuAppTitle{color:#a5e5ff;font-family:'Bahnschrift','Segoe UI';font-weight:700;font-size:15px}
           QTabWidget#mainTabs::pane{border:1px solid #293f52;border-radius:4px;background:#111923}
           QTabBar#mainTabBar{background:#111923}
+          QTabBar#songWorkspaceTabs{background:#101b28;border:0;border-bottom:1px solid #294154}
+          QTabBar#songWorkspaceTabs::tab{margin:3px 4px 3px 0;padding:7px 22px 7px 12px;min-width:105px;max-width:225px;border:1px solid #28465b;border-radius:0;background:#172b3b;color:#b9cddd}
+          QTabBar#songWorkspaceTabs::tab:selected{background:#25465e;border-bottom:2px solid #70c4fa;color:#f2faff}
+          QTabBar#songWorkspaceTabs::tab:hover:!selected{background:#203c50}
           QTabBar#headerWorkspaceTabs{background:transparent}
-          QTabBar#headerWorkspaceTabs::tab{padding:6px 11px;min-width:74px;border:1px solid #25455c;border-bottom:2px solid transparent;background:#122638;color:#c9dae6}
+          QTabBar#headerWorkspaceTabs::tab{padding:7px 13px;min-width:74px;margin-right:6px;border:1px solid #25455c;border-bottom:2px solid transparent;border-radius:0;background:#122638;color:#c9dae6}
           QTabBar#headerWorkspaceTabs::tab:selected{background:#254d6d;color:#e8f6ff;border-bottom:2px solid #7bd6ff}
           QTabBar#headerWorkspaceTabs::tab:hover:!selected{background:#263e51}
           QTabBar#mainTabBar::tab{margin-top:2px;padding:7px 15px;min-width:90px;border-bottom:2px solid transparent}
@@ -1908,8 +1989,8 @@ class Window(QMainWindow):
           QTabWidget#ioSections QTabBar::tab{padding:9px 24px;background:#1c2b3a}
           QTabWidget#ioSections QTabBar::tab:selected{background:#31526e;color:#a8e2ff}
           QTabWidget#mainTabs::tab-bar{alignment:right}
-          QTabWidget::pane{border:1px solid #2c3b4b;border-radius:5px}
-          QTabBar::tab{background:#1b2938;padding:7px 16px;margin-right:2px;border-radius:4px}
+          QTabWidget::pane{border:1px solid #2c3b4b;border-radius:0px}
+          QTabBar::tab{background:#1b2938;padding:7px 14px;margin-right:6px;border-radius:0px}
           QTabBar::tab:selected{background:#2b4862;color:#7bd6ff}
           QTabBar#mainTabBar::tab:first{font-weight:700;min-width:110px;padding:7px 15px}
           QTabBar#mainTabBar::tab:first:selected{background:#254d6d;border-bottom:2px solid #7bd6ff}
@@ -1919,7 +2000,11 @@ class Window(QMainWindow):
           QPushButton:hover{background:#366b9a}
           QPushButton[transportIcon='true']{padding:2px;min-width:30px;min-height:28px;max-height:30px}
           QPushButton:disabled{background:#28333e;color:#7d8a96;border-color:#34404c}
-          QLineEdit,QComboBox,QSpinBox{padding:5px;background:#202d3b;border:1px solid #34475c;border-radius:4px}
+          QLineEdit,QComboBox,QSpinBox{padding:5px;background:#202d3b;border:1px solid #34475c;border-radius:0px}
+          QSpinBox{padding-right:23px}
+          QSpinBox::up-button{background:#243d52;border:0;border-left:1px solid #405a70;subcontrol-origin:border;subcontrol-position:top right;width:19px}
+          QSpinBox::down-button{background:#243d52;border:0;border-left:1px solid #405a70;border-top:1px solid #405a70;subcontrol-origin:border;subcontrol-position:bottom right;width:19px}
+          QSpinBox::up-arrow,QSpinBox::down-arrow{width:0;height:0}
           QScrollArea{border:0}
           QCheckBox{spacing:5px}
           QWidget#stemPanel{background:#172431;border:1px solid #33485d;border-radius:6px}
@@ -1987,6 +2072,8 @@ class Window(QMainWindow):
         self.header_tabs = QTabBar(project_header)
         self.header_tabs.setObjectName('headerWorkspaceTabs')
         self.header_tabs.setExpanding(False)
+        self.header_tabs.setUsesScrollButtons(True)
+        self.header_tabs.setElideMode(Qt.ElideRight)
         self.header_tabs.setDrawBase(False)
         self.header_tabs.addTab(qta.icon('fa5s.play-circle', color='#7bd6ff'), 'Play Along')
         self.header_tabs.addTab(self.tuning_fork_icon(), 'Tuner')
@@ -2281,6 +2368,14 @@ class Window(QMainWindow):
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            db.execute("CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS playlist_songs (
+                playlist_id INTEGER NOT NULL,
+                project_path TEXT NOT NULL,
+                added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (playlist_id, project_path),
+                FOREIGN KEY (playlist_id) REFERENCES playlists(id)
+            )""")
 
     def get_library_metadata(self, path):
         if not path:
@@ -2370,6 +2465,87 @@ class Window(QMainWindow):
         self.library_table.setSortingEnabled(False)
         self.library_summary.setText(
             f'{len(rows)} songs · Double-click or drag to open')
+
+    def refresh_playlists(self):
+        if not hasattr(self, 'playlist_picker'):
+            return
+        selected = self.playlist_picker.currentData()
+        with sqlite3.connect(self.library_db) as db:
+            rows = db.execute('SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE').fetchall()
+        self.playlist_picker.blockSignals(True)
+        self.playlist_picker.clear()
+        for pid, name in rows:
+            self.playlist_picker.addItem(name, pid)
+        if selected is not None:
+            index = self.playlist_picker.findData(selected)
+            if index >= 0:
+                self.playlist_picker.setCurrentIndex(index)
+        self.playlist_picker.blockSignals(False)
+        self.refresh_playlist_songs()
+
+    def create_playlist(self):
+        name, ok = QInputDialog.getText(self, 'New playlist', 'Playlist name:')
+        if not ok or not name.strip():
+            return
+        with sqlite3.connect(self.library_db) as db:
+            try:
+                db.execute('INSERT INTO playlists(name) VALUES (?)', (name.strip(),))
+            except sqlite3.IntegrityError:
+                QMessageBox.information(self, 'Playlist exists', 'Choose a different name.')
+                return
+        self.refresh_playlists()
+        self.playlist_picker.setCurrentIndex(self.playlist_picker.findText(name.strip()))
+
+    def refresh_playlist_songs(self, *_):
+        if not hasattr(self, 'playlist_songs'):
+            return
+        self.playlist_songs.clear()
+        pid = self.playlist_picker.currentData()
+        if pid is None:
+            return
+        with sqlite3.connect(self.library_db) as db:
+            rows = db.execute("""SELECT p.project_path, COALESCE(s.title, '') 
+                FROM playlist_songs p LEFT JOIN songs s ON s.project_path=p.project_path
+                WHERE p.playlist_id=? ORDER BY p.added_at, p.rowid""", (pid,)).fetchall()
+        for path, title in rows:
+            from PySide6.QtWidgets import QListWidgetItem
+            item = QListWidgetItem(title or Path(path).stem)
+            item.setData(Qt.UserRole, path)
+            item.setToolTip(path)
+            self.playlist_songs.addItem(item)
+
+    def add_to_playlist(self):
+        pid = self.playlist_picker.currentData()
+        if pid is None:
+            self.create_playlist()
+            pid = self.playlist_picker.currentData()
+            if pid is None:
+                return
+        path = self.selected_library_path() or self.project_file
+        if not path or not Path(path).is_file():
+            QMessageBox.information(self, 'Add to playlist', 'Select a saved song in Library first.')
+            return
+        path = str(Path(path).resolve())
+        with sqlite3.connect(self.library_db) as db:
+            db.execute('INSERT OR IGNORE INTO playlist_songs(playlist_id,project_path) VALUES (?,?)', (pid,path))
+        self.refresh_playlist_songs()
+
+    def remove_from_playlist(self):
+        pid = self.playlist_picker.currentData()
+        item = self.playlist_songs.currentItem()
+        if pid is None or item is None:
+            return
+        with sqlite3.connect(self.library_db) as db:
+            db.execute('DELETE FROM playlist_songs WHERE playlist_id=? AND project_path=?',
+                       (pid, item.data(Qt.UserRole)))
+        self.refresh_playlist_songs()
+
+    def open_playlist_song(self, item):
+        path = item.data(Qt.UserRole)
+        if not path or not Path(path).is_file():
+            QMessageBox.warning(self, 'Missing song', 'The saved project is no longer at this location.')
+            return
+        self.load_project(path)
 
     def show_library_context_menu(self, pos):
         """Right-click actions for the song actually under the cursor."""
@@ -2663,6 +2839,7 @@ class Window(QMainWindow):
             temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
             temp.replace(path)
             self.project_file = str(path)
+            self.remember_song_tab(path)
             self.song_metadata = dict(metadata)
             self.update_now_playing()
             self.remember_project(path)
@@ -2672,6 +2849,71 @@ class Window(QMainWindow):
         except OSError as exc:
             QMessageBox.warning(self, 'Save project', str(exc))
         return False
+
+    def move_song_tab(self, source, destination):
+        if 0 <= source < len(self._song_tab_paths) and 0 <= destination < len(self._song_tab_paths):
+            self._song_tab_paths.insert(destination, self._song_tab_paths.pop(source))
+
+    def remember_song_tab(self, path):
+        """Keep projects as switchable tabs; one audio engine is loaded at a time."""
+        if not path or not hasattr(self, 'song_tabs'):
+            return
+        path = str(Path(path).resolve())
+        if path not in self._song_tab_paths:
+            self._song_tab_paths.append(path)
+            self.song_tabs.blockSignals(True)
+            index = self.song_tabs.addTab(Path(path).stem)
+            self.song_tabs.setTabToolTip(index, path)
+            self.song_tabs.blockSignals(False)
+        index = self._song_tab_paths.index(path)
+        self.song_tabs.blockSignals(True)
+        self.song_tabs.setCurrentIndex(index)
+        self.song_tabs.blockSignals(False)
+        self.song_tabs.setVisible(bool(self._song_tab_paths))
+
+    def activate_song_tab(self, index):
+        if self._changing_song_tab or not (0 <= index < len(self._song_tab_paths)):
+            return
+        path = self._song_tab_paths[index]
+        if self.project_file and str(Path(self.project_file).resolve()) == path:
+            return
+        self._changing_song_tab = True
+        try:
+            self.load_project(path)
+            if not self.project_file or str(Path(self.project_file).resolve()) != path:
+                self.remember_song_tab(self.project_file)
+        finally:
+            self._changing_song_tab = False
+
+    def close_song_tab(self, index):
+        if not (0 <= index < len(self._song_tab_paths)):
+            return
+        closing = self._song_tab_paths[index]
+        current = bool(self.project_file and str(Path(self.project_file).resolve()) == closing)
+        if current and not self._confirm_unsaved_changes():
+            return
+        self.song_tabs.blockSignals(True)
+        self.song_tabs.removeTab(index)
+        self._song_tab_paths.pop(index)
+        self.song_tabs.blockSignals(False)
+        self.song_tabs.setVisible(bool(self._song_tab_paths))
+        if current and self._song_tab_paths:
+            self.load_project(self._song_tab_paths[min(index, len(self._song_tab_paths)-1)])
+        elif current:
+            self.stop_live()
+            self.player.stop()
+            self.project_file = None
+            self.song_metadata = {}
+            self.update_now_playing()
+            self.chord_data = []
+            self.display_chords = []
+            self.display_times = []
+            self.beat_times = []
+            self.render_grid()
+            self.waveform.set_waveform([])
+            self.waveform.set_duration(0)
+        elif self.project_file:
+            self.remember_song_tab(self.project_file)
 
     def open_project(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Open RiffLab Project',
@@ -2736,6 +2978,7 @@ class Window(QMainWindow):
         self._restore_project_settings(data)
         self.sync_all_export_mixer()
         self.project_file = str(path)
+        self.remember_song_tab(path)
         self.remember_project(path)
         self.index_library_project(path, data, played=True)
         self.tabs.setCurrentIndex(0)
@@ -4050,7 +4293,7 @@ class Window(QMainWindow):
             'background-color:rgba(33,64,86,105);'
             'border:1px solid rgba(165,205,230,80);'
             f'border-top:3px solid {accent};'
-            'border-radius:7px;padding:4px;'
+            'border-radius:0px;padding:4px;'
         )
 
     def _grid_note_font_px(self):
@@ -4088,14 +4331,14 @@ class Window(QMainWindow):
         return (
             f'background-color:{background};'
             'border:0px;'
-            f'border-top:{border_top};'
-            f'border-bottom:1px solid {"rgba(221,241,255,120)" if active else "rgba(173,211,233,45)"};'
-            f'border-left:{"1px solid rgba(190,223,240,65)" if beginning else "0px"};'
-            f'border-right:{"1px solid rgba(190,223,240,65)" if ending else "0px"};'
-            f'border-top-left-radius:{5 if beginning else 0}px;'
-            f'border-bottom-left-radius:{5 if beginning else 0}px;'
-            f'border-top-right-radius:{5 if ending else 0}px;'
-            f'border-bottom-right-radius:{5 if ending else 0}px;'
+            'border-top:1px solid #385266;'
+            f'border-bottom:1px solid {"#7bd6ff" if active else "#233b4d"};'
+            f'border-left:{"1px solid #48657b" if beginning else "0px"};'
+            f'border-right:{"1px solid #31495c" if ending else "0px"};'
+            'border-top-left-radius:0px;'
+            'border-bottom-left-radius:0px;'
+            'border-top-right-radius:0px;'
+            'border-bottom-right-radius:0px;'
             f'font-size:{self._grid_note_font_px()}px;'
             f'font-weight:{"800" if active else ("650" if self.grid_buttons[index].text().strip() else "400")};'
             f'padding:{max(1, round(2 * self.grid_zoom.value() / 100))}px '
@@ -4128,7 +4371,7 @@ class Window(QMainWindow):
             button.setFont(font)
             button.setStyleSheet(self._chord_segment_style(index, self.grid_active>=index and self.grid_active<end))
         self.chord_grid.setHorizontalSpacing(0)
-        self.chord_grid.setVerticalSpacing(3)
+        self.chord_grid.setVerticalSpacing(2)
 
     def apply_grid_row_height(self, height):
         """True vertical zoom of the continuous note bars."""
@@ -4140,24 +4383,37 @@ class Window(QMainWindow):
             button.setStyleSheet(self._chord_segment_style(index, index<=self.grid_active<end))
             button.setFixedHeight(height)
         for section in getattr(self,'grid_section_buttons',()):
-            section.setFixedHeight(height+16)
-        if hasattr(self,'chord_grid'):
-            # A resizable QScrollArea otherwise compresses the fresh grid on
-            # import/reanalysis until the next manual V-slider interaction.
+            section.setFixedHeight(height+8+self.chord_grid.verticalSpacing())
+        if hasattr(self, 'chord_grid'):
+            # The scroll area's resizable host could be smaller than the grid's
+            # actual sizeHint at larger vertical zoom values. Qt then compresses
+            # its rows while note buttons retain a fixed height, so they overlap.
+            # Set an *exact* host height based on the layout's real size hint,
+            # including section widgets spanning header + note rows.
             rows = (len(getattr(self, 'grid_buttons', ())) + 15) // 16
+            header_height = 8
             for row in range(rows):
-                self.chord_grid.setRowMinimumHeight(row * 2, 28)
-                self.chord_grid.setRowMinimumHeight(row * 2 + 1, height)
+                header_index = row * 2
+                note_index = header_index + 1
+                self.chord_grid.setRowMinimumHeight(header_index, header_height)
+                self.chord_grid.setRowMinimumHeight(note_index, height)
+                self.chord_grid.setRowStretch(header_index, 0)
+                self.chord_grid.setRowStretch(note_index, 0)
+            self.chord_grid.invalidate()
             if rows:
                 margins = self.chord_grid.contentsMargins()
-                minimum = (rows * (height + 28)
-                           + max(0, rows * 2 - 1) * self.chord_grid.verticalSpacing()
-                           + margins.top() + margins.bottom())
-                self.grid_host.setMinimumHeight(minimum)
+                required = (rows * (height + header_height)
+                            + max(0, 2 * rows - 1) * self.chord_grid.verticalSpacing()
+                            + margins.top() + margins.bottom())
+                # Geometry is defined by the note rows, not a possibly stale
+                # layout sizeHint from the previous zoom level. Add two pixels
+                # safety per row to avoid clipping on high-DPI Windows displays.
+                self.grid_host.setFixedHeight(required + 2 * rows)
             else:
                 self.grid_host.setMinimumHeight(0)
-            self.chord_grid.invalidate()
+                self.grid_host.setMaximumHeight(16777215)
             self.grid_host.updateGeometry()
+            self.chord_scroll.widget().updateGeometry()
 
     def on_position(self, ms):
         if not self.timeline.isSliderDown():
@@ -4329,10 +4585,10 @@ class Window(QMainWindow):
             if section_label:
                 current_section = (current_section + 1) % len(section_colors)
             accent = section_colors[current_section]
-            label = section_label or f'{section_row * 4 + 1}–{section_row * 4 + 4}'
+            label = section_label or ''
             section = QPushButton(label)
             section.setToolTip('Click to name this section (Intro, Verse, Chorus, etc.)')
-            section.setFixedWidth(90)
+            section.setFixedWidth(64)
             section.setStyleSheet(
                 f'background:#152633;color:{"#f2faff" if section_label else "#728c9e"};'
                 f'border:0;border-left:{"4px" if section_label else "2px"} solid {accent};'
@@ -4346,12 +4602,12 @@ class Window(QMainWindow):
         for row_start in range(0, beats, 16):
             header_row = (row_start//16)*2
             for offset in range(0, min(16, beats-row_start), 4):
-                measure = QLabel(f'{(row_start+offset)//4 + 1:02d}')
+                measure = QLabel('')
                 measure.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                measure.setFixedHeight(28)
+                measure.setFixedHeight(8)
                 measure.setStyleSheet(
-                    'background:transparent;color:#a8c8dc;font-size:11px;font-weight:600;'
-                    'border-left:2px solid #8fc4e3;padding-left:7px;')
+                    'background:transparent;color:#718b9c;font-size:10px;font-weight:400;'
+                    'border-left:1px solid #395164;padding-left:0px;')
                 self.chord_grid.addWidget(measure,header_row,offset+1,1,
                                           min(4,beats-row_start-offset))
         # One real QWidget per sustained note, not sixteen separately styled
