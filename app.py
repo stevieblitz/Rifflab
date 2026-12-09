@@ -4383,7 +4383,7 @@ class Window(QMainWindow):
             button.setStyleSheet(self._chord_segment_style(index, index<=self.grid_active<end))
             button.setFixedHeight(height)
         for section in getattr(self,'grid_section_buttons',()):
-            section.setFixedHeight(height+12+self.chord_grid.verticalSpacing())
+            section.setFixedHeight(height+8+self.chord_grid.verticalSpacing())
         if hasattr(self, 'chord_grid'):
             # The scroll area's resizable host could be smaller than the grid's
             # actual sizeHint at larger vertical zoom values. Qt then compresses
@@ -4391,7 +4391,7 @@ class Window(QMainWindow):
             # Set an *exact* host height based on the layout's real size hint,
             # including section widgets spanning header + note rows.
             rows = (len(getattr(self, 'grid_buttons', ())) + 15) // 16
-            header_height = 12
+            header_height = 8
             for row in range(rows):
                 header_index = row * 2
                 note_index = header_index + 1
@@ -4405,9 +4405,10 @@ class Window(QMainWindow):
                 required = (rows * (height + header_height)
                             + max(0, 2 * rows - 1) * self.chord_grid.verticalSpacing()
                             + margins.top() + margins.bottom())
-                # A styled span can require more than the summed row minimums.
-                required = max(required, self.chord_grid.sizeHint().height())
-                self.grid_host.setFixedHeight(required)
+                # Geometry is defined by the note rows, not a possibly stale
+                # layout sizeHint from the previous zoom level. Add two pixels
+                # safety per row to avoid clipping on high-DPI Windows displays.
+                self.grid_host.setFixedHeight(required + 2 * rows)
             else:
                 self.grid_host.setMinimumHeight(0)
                 self.grid_host.setMaximumHeight(16777215)
@@ -4603,7 +4604,7 @@ class Window(QMainWindow):
             for offset in range(0, min(16, beats-row_start), 4):
                 measure = QLabel('')
                 measure.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-                measure.setFixedHeight(12)
+                measure.setFixedHeight(8)
                 measure.setStyleSheet(
                     'background:transparent;color:#718b9c;font-size:10px;font-weight:400;'
                     'border-left:1px solid #395164;padding-left:0px;')
