@@ -17,7 +17,8 @@ import threading
 import math
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
+import webbrowser
 from PySide6.QtGui import QKeySequence, QShortcut, QIcon, QPixmap, QPainter, QPen, QColor, QBrush, QDrag, QFontDatabase
 
 from PySide6.QtCore import QSize, QObject, Qt, QUrl, Signal, QTimer, QSettings, QRectF, QMimeData
@@ -1320,9 +1321,9 @@ class Window(QMainWindow):
         navigation_options.setContentsMargins(0, 0, 0, 0)
         options = analysis_options
         self.analysis_mode = QComboBox()
-        self.analysis_mode.addItems(['Bass Mode', 'Chord Mode'])
+        self.analysis_mode.addItems(['Bass Mode', 'Guitar Mode'])
         self.analysis_mode.setCurrentIndex(1)  # Neural chords are the primary play-along experience.
-        self.analysis_mode.setToolTip('Bass Mode tracks actual bass-note changes, including semitone steps; Chord Mode estimates harmony')
+        self.analysis_mode.setToolTip('Bass Mode tracks actual bass-note changes, including semitone steps; Guitar Mode estimates harmony')
         self.analysis_mode.currentIndexChanged.connect(self.switch_analysis_mode)
         self.analysis_mode.hide()  # Backing mode state for existing analysis and project logic.
         options.addWidget(QLabel('◈ Accuracy'))
@@ -1475,8 +1476,8 @@ class Window(QMainWindow):
         grid_column = QVBoxLayout()
         grid_column.setContentsMargins(0, 0, 0, 0)
         grid_column.setSpacing(4)
-        self.bass_mode_button = QPushButton('Notes')
-        self.chord_mode_button = QPushButton('Chords AI')
+        self.bass_mode_button = QPushButton('Bass')
+        self.chord_mode_button = QPushButton('Guitar')
         for button in (self.bass_mode_button, self.chord_mode_button):
             button.setCheckable(True)
             button.setProperty('gridModeButton', True)
@@ -1543,9 +1544,9 @@ class Window(QMainWindow):
         mode_row.setSpacing(0)
         mode_row.addWidget(self.bass_mode_button)
         mode_row.addWidget(self.chord_mode_button)
-        self.grid_mode_overlay.setFixedSize(146, 27)
+        self.grid_mode_overlay.setFixedSize(162, 27)
         self.grid_mode_overlay.setStyleSheet('QWidget#gridModeOverlay{background:#111923;border:1px solid #304559;border-radius:4px;}')
-        self.grid_mode_overlay.move(max(0, self.chord_scroll.viewport().width() - 151), 2)
+        self.grid_mode_overlay.move(max(0, self.chord_scroll.viewport().width() - 167), 2)
         self.grid_mode_overlay.raise_()
         # Only the grid area is horizontally split with the compact stem mixer.
         self.play_splitter = MinimalSplitter(Qt.Horizontal)
@@ -2229,7 +2230,7 @@ class Window(QMainWindow):
         """Benchmark the original Beatles recording against verified chord labels."""
         if self.analysis_mode.currentIndex() == 0 or not self.chord_data:
             QMessageBox.information(self, 'Isophonics benchmark',
-                                    'Analyze the song in Chord Mode first.')
+                                    'Analyze the song in Guitar Mode first.')
             return
         title = str((self.song_metadata or {}).get('title', ''))
         filename = str(getattr(self, 'source_audio', '') or '')
@@ -2262,15 +2263,29 @@ class Window(QMainWindow):
             QMessageBox.warning(self, 'Reference unavailable',
                                 f'Could not retrieve or compare Isophonics annotations: {exc}')
 
+    def find_ultimate_guitar_reference(self):
+        """Open an optional user-directed reference search; never scrape or overwrite analysis."""
+        metadata = self.song_metadata or {}
+        title = str(metadata.get('title') or '').strip()
+        artist = str(metadata.get('artist') or '').strip()
+        if not title and self.source_audio:
+            title = Path(self.source_audio).stem
+        query = ' '.join(x for x in (artist, title) if x)
+        if not query:
+            QMessageBox.information(self, 'Ultimate Guitar', 'Open a song first.')
+            return
+        instrument = 'bass tab' if self.analysis_mode.currentIndex() == 0 else 'guitar chords'
+        query, ok = QInputDialog.getText(self, 'Ultimate Guitar reference', 'Check the artist, title and recording version:', text=f'{query} {instrument}')
+        if ok and query.strip():
+            url = 'https://www.ultimate-guitar.com/search.php?' + urlencode({'search_type': 'title', 'value': query.strip()})
+            webbrowser.open(url)
+            self.status_message('Reference opened in browser. Import a timed CSV to compare; audio estimates are unchanged.')
+
     def compare_chords_with_reference(self):
         """Compare the current AI chord timeline against a timestamped reference."""
-        if self.analysis_mode.currentIndex() == 0:
-            QMessageBox.information(self, 'Chord comparison',
-                                    'Switch to Chord Mode and analyze the song before comparing chord accuracy.')
-            return
         if not self.chord_data:
             QMessageBox.information(self, 'Chord comparison',
-                                    'Analyze a song in Chord Mode first.')
+                                    'Analyze a song in Guitar Mode first.')
             return
         path, _ = QFileDialog.getOpenFileName(
             self, 'Choose reference CSV (time,chord)', str(ROOT),
@@ -2382,7 +2397,8 @@ class Window(QMainWindow):
         file_menu.addAction('Change Music Folder…', self.choose_music_folder)
         file_menu.addAction('Import / Export', lambda: self.tabs.setCurrentIndex(2))
         file_menu.addAction('Export WAV…', self.export_mix)
-        file_menu.addAction('Compare Chords with Reference CSV…', self.compare_chords_with_reference)
+        file_menu.addAction('Find Ultimate Guitar Reference…', self.find_ultimate_guitar_reference)
+        file_menu.addAction('Compare Notes / Chords with Reference CSV…', self.compare_chords_with_reference)
         file_menu.addAction('Benchmark Beatles Chords (Isophonics)…', self.compare_with_isophonics)
         file_menu.addSeparator()
         file_menu.addAction('Exit', self.close)
@@ -4248,6 +4264,8 @@ class Window(QMainWindow):
     def _start_analysis_ui(self):
         self.analysis_cancel = threading.Event()
         self.analysis_running = True
+        self.bass_mode_button.setEnabled(False)
+        self.chord_mode_button.setEnabled(False)
         self.cancel_analysis_button.setEnabled(True)
         self.cancel_analysis_button.hide()
         self.update_analysis_action()
@@ -4339,6 +4357,8 @@ class Window(QMainWindow):
     def on_analysis_done(self):
         was_cancelled = self.analysis_cancel.is_set()
         self.analysis_running = False
+        self.bass_mode_button.setEnabled(True)
+        self.chord_mode_button.setEnabled(True)
         self.cancel_analysis_button.hide()
         self.update_analysis_action()
         self.set_chord_loading(False)
