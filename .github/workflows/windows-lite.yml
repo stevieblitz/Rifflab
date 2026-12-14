@@ -6,7 +6,7 @@ name: Build RiffLab Complete for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test, feature/adobe-clean-cyan-controls, feature/resizable-workspace-visual, feature/multisong-live-workspace, feature/stability-tuner-library-groups, experiment/tuner-stability-layout-2026-10-21, experiment/concert-length-support-2026-10-24, experiment/reliability-fast-import-notes-2026-11-20, experiment/static-god-note-stability-2026-11-25, experiment/accompaniment-grid-2026-11-25, experiment/lv-chordia-core-windows-2026-11-30, fix/vertical-note-grid-overlap-2026-12-04]
+    branches: [feature/dev85-rebuild, feature/ui-cyan-compact-visual-test, feature/adobe-clean-cyan-controls, feature/resizable-workspace-visual, feature/multisong-live-workspace, feature/stability-tuner-library-groups, experiment/tuner-stability-layout-2026-10-21, experiment/concert-length-support-2026-10-24, experiment/reliability-fast-import-notes-2026-11-20, experiment/static-god-note-stability-2026-11-25, experiment/accompaniment-grid-2026-11-25, experiment/lv-chordia-core-windows-2026-11-30, fix/vertical-note-grid-overlap-2026-12-04, feature/build-183-instrument-reference]
     paths:
       - 'app.py'
       - 'project_catalog.py'
