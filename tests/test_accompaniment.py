@@ -1,6 +1,6 @@
 """Accompaniment display: prioritize main notes over passing tones."""
 import unittest
-from accompaniment import simplify_for_accompaniment
+from accompaniment import beat_boundaries, simplify_for_accompaniment
 
 
 class AccompanimentTests(unittest.TestCase):
@@ -39,6 +39,27 @@ class AccompanimentTests(unittest.TestCase):
         result = simplify_for_accompaniment(
             events, bpm=120, duration=5400, complexity=35)
         self.assertEqual([label for _, label in result], ['F', 'A', 'D'])
+
+    def test_accelerating_live_grid_preserves_absolute_timestamps(self):
+        # 12 minutes, gradually accelerating from 105 to 140 BPM.
+        beats = [0.0]
+        for i in range(1500):
+            beats.append(beats[-1] + 60 / (105 + 35 * i / 1499))
+        duration = beats[-1] + 0.3
+        edges = beat_boundaries(beats, duration, 120)
+        self.assertEqual(edges[:-1], beats)
+        self.assertEqual(edges[-1], duration)
+        events = [(beats[i], label) for i, label in
+                  [(0, 'F'), (500, 'A'), (1000, 'D'), (1490, 'G')]]
+        self.assertEqual(simplify_for_accompaniment(
+            events, beat_times=beats, bpm=120, duration=duration,
+            complexity=65), events)
+
+    def test_fallback_grid_and_notes_share_exact_float_timestamps(self):
+        edges = beat_boundaries([], 20.0, 131.7)
+        events = [(0.0, 'F'), (edges[16], 'A')]
+        self.assertEqual(simplify_for_accompaniment(
+            events, bpm=131.7, duration=20.0, complexity=65), events)
 
 
 if __name__ == '__main__':
