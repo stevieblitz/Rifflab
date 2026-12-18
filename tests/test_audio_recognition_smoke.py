@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from ai_worker import bass_notes, chords
+from ai_worker import bass_notes, beats, chords
 
 
 RATE = 11025
@@ -52,6 +52,31 @@ class AudioRecognitionSmokeTests(unittest.TestCase):
         labels = [note for _, note in events]
         self.assertGreaterEqual(len(set(labels)), 2, events)
         self.assertLessEqual(len(events), 12, events)
+
+    def test_live_tempo_change_tracks_local_beat_intervals(self):
+        # Synthetic click recording: 48 beats at 110 BPM, then 48 at 135.
+        # Both regions are long enough for local autocorrelation to settle.
+        slow = 60.0 / 110
+        fast = 60.0 / 135
+        change = 1.0 + 48 * slow
+        expected = np.concatenate([1.0 + np.arange(48) * slow,
+                                   change + np.arange(48) * fast])
+        sound = np.zeros(int((expected[-1] + 1.0) * RATE), dtype=np.float32)
+        click = np.hanning(220) * np.sin(2 * np.pi * 1400 * np.arange(220) / RATE)
+        for t in expected:
+            start = round(t * RATE)
+            sound[start:start + len(click)] += click.astype(np.float32)
+        result = beats(str(self.write_audio(sound)))
+        actual = np.asarray(result['beats'])
+        early = actual[(actual > 6) & (actual < change - 6)]
+        late = actual[(actual > change + 6) & (actual < expected[-1] - 4)]
+        self.assertGreater(len(early), 10)
+        self.assertGreater(len(late), 10)
+        self.assertAlmostEqual(float(np.median(np.diff(early))), slow, delta=0.07)
+        self.assertAlmostEqual(float(np.median(np.diff(late))), fast, delta=0.07)
+        # Absolute phase should still align with the late clicks.
+        distances = np.min(np.abs(late[:, None] - expected[None, :]), axis=1)
+        self.assertLess(float(np.median(distances)), 0.12)
 
 
 if __name__ == '__main__':
