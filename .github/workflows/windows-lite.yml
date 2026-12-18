@@ -184,6 +184,96 @@ jobs:
           '@ | python -
           if ($LASTEXITCODE -ne 0) { throw 'Neural model or weights verification failed' }
 
+      - name: Convert pinned legacy LV-Chordia weights to safe tensor checkpoints
+        shell: pwsh
+        run: |
+          @'
+          import hashlib, json, os, pathlib, subprocess, sys, tempfile
+          from importlib.metadata import distribution
+          import torch
+
+          # Only convert the five models from the exact upstream revision we
+          # already install. Never disable weights_only in the shipped app
+          # and never unpickle checkpoints supplied by RiffLab users.
+          upstream = 'https://github.com/openmirlab/lv-chordia.git'
+          revision = 'd8ab9ac99bce081bb79065d717f96e2c3b2099c8'
+          provenance = json.loads(distribution('lv-chordia').read_text('direct_url.json'))
+          if (provenance.get('url') != upstream or
+                  provenance.get('vcs_info', {}).get('commit_id') != revision):
+              raise RuntimeError('Unexpected LV-Chordia installation provenance')
+
+          weights = pathlib.Path(sys.prefix) / 'share/lv-chordia/weights'
+          names = {
+              f'joint_chord_net_ismir_naive_v1.0_reweight(0.0,10.0)_s{i}.best.sdict'
+              for i in range(5)
+          }
+          models = sorted(weights.glob('*.sdict'))
+          if {p.name for p in models} != names:
+              raise RuntimeError('Unexpected checkpoint set; refusing legacy conversion')
+
+          # Independently match each installed file to a blob (or LFS object)
+          # from the pinned upstream tree before doing any legacy pickle load.
+          with tempfile.TemporaryDirectory() as folder:
+              env = dict(os.environ, GIT_LFS_SKIP_SMUDGE='1')
+              def git(*args):
+                  return subprocess.check_output(['git', *args], cwd=folder, env=env)
+              git('init', '-q')
+              git('fetch', '-q', '--depth=1', upstream, revision)
+              if git('rev-parse', 'FETCH_HEAD').decode().strip() != revision:
+                  raise RuntimeError('Upstream revision mismatch')
+              entries = {}
+              for entry in git('ls-tree', '-r', '-z', 'FETCH_HEAD').split(b'\x00'):
+                  if not entry:
+                      continue
+                  meta, path = entry.split(b'\t', 1)
+                  mode, kind, oid = meta.decode().split()
+                  name = path.decode().rsplit('/', 1)[-1]
+                  if kind == 'blob' and name in names:
+                      entries.setdefault(name, set()).add(oid)
+              for path in models:
+                  candidates = entries.get(path.name, set())
+                  if len(candidates) != 1:
+                      raise RuntimeError(f'Cannot verify pinned model: {path.name}')
+                  oid = next(iter(candidates))
+                  actual = git('hash-object', '--no-filters', str(path)).decode().strip()
+                  if actual != oid:
+                      # Git LFS stores a small pointer in the Git tree.
+                      if int(git('cat-file', '-s', oid)) > 1024:
+                          raise RuntimeError(f'Model blob mismatch: {path.name}')
+                      pointer = git('cat-file', '-p', oid).decode()
+                      digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                      if (not pointer.startswith('version https://git-lfs.github.com/spec/v1\n')
+                              or f'oid sha256:{digest}' not in pointer.splitlines()
+                              or f'size {path.stat().st_size}' not in pointer.splitlines()):
+                          raise RuntimeError(f'Model content mismatch: {path.name}')
+
+          for path in models:
+              try:
+                  state = torch.load(path, map_location='cpu', weights_only=True)
+                  converted = False
+              except Exception:
+                  # The verified, pinned upstream model is a trusted build input.
+                  # Legacy pickle is allowed only for this one-time CI conversion.
+                  state = torch.load(path, map_location='cpu', weights_only=False)
+                  converted = True
+              if not isinstance(state, dict) or not state or not all(
+                  isinstance(k, str) and isinstance(v, torch.Tensor)
+                  for k, v in state.items()
+              ):
+                  raise RuntimeError(f'Unexpected checkpoint contents: {path.name}')
+              if converted:
+                  target = path.with_suffix('.safe.tmp')
+                  torch.save(state, target)
+                  verified = torch.load(target, map_location='cpu', weights_only=True)
+                  if set(verified) != set(state) or not all(
+                      torch.equal(verified[k], state[k]) for k in state
+                  ):
+                      raise RuntimeError(f'Checkpoint conversion failed validation: {path.name}')
+                  target.replace(path)
+              print('Verified safe model:', path.name, flush=True)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Safe neural checkpoint conversion failed' }
+
       - name: Validate chord-pattern regression tests
         shell: pwsh
         run: |
