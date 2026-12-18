@@ -4297,7 +4297,7 @@ class Window(QMainWindow):
         try:
             self._analyze_mode(force=True)
             beats = json.loads(worker_command('beats', str(self.stems['drums']), cancel_event=self.analysis_cancel))
-            (self.folder / 'beats_drums_v2.json').write_text(json.dumps(beats), encoding='utf-8')
+            (self.folder / 'beats_drums_dynamic_v3.json').write_text(json.dumps(beats), encoding='utf-8')
             if not self.analysis_cancel.is_set():
                 self.signals.beats.emit(beats)
         except AnalysisCancelled:
@@ -4321,7 +4321,7 @@ class Window(QMainWindow):
         try:
             cache = ROOT / 'analysis' / (path.stem + '_' + str(path.stat().st_size))
             cache.mkdir(parents=True, exist_ok=True)
-            beats_file = cache / 'beats.json'
+            beats_file = cache / 'beats_dynamic_v3.json'
             bass_mode = self.analysis_mode.currentIndex() == 0
             # Bump cache version so existing noisy estimates are never reused.
             chords_file = cache / (f'bass_mix_low_v1_{self._accuracy_key()}.json'
@@ -4382,7 +4382,8 @@ class Window(QMainWindow):
 
     def bpm_changed(self, bpm):
         """BPM changes the actual audio rate, never just the grid."""
-        self.speed_ratio = max(0.5, min(1.5, float(bpm) / max(1.0, self.detected_bpm)))
+        self.speed_ratio = (1.0 if bpm == round(self.detected_bpm) else
+                            max(0.5, min(1.5, float(bpm) / max(1.0, self.detected_bpm))))
         if self.live and self.stems:
             self.speed_generation += 1
             generation = self.speed_generation
@@ -4478,6 +4479,7 @@ class Window(QMainWindow):
                     saved = json.loads(manifest.read_text(encoding='utf-8'))
                     saved['bpm'] = self.grid_bpm.value()
                     saved['detected_bpm'] = self.detected_bpm
+                    saved['beat_times'] = self.beat_times
                     temporary = manifest.with_suffix('.riff.bpm.tmp')
                     temporary.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding='utf-8')
                     temporary.replace(manifest)
@@ -4637,7 +4639,7 @@ class Window(QMainWindow):
             self.signals.stage.emit('3/3 · Analyzing notes and beats…')
             self._analyze_mode()
             # Drums are used for beat detection, not for chord recognition.
-            beats_cache = self.folder / 'beats_drums_v2.json'
+            beats_cache = self.folder / 'beats_drums_dynamic_v3.json'
             beats = json.loads(beats_cache.read_text(encoding='utf-8')) if beats_cache.exists() else json.loads(worker_command('beats', str(self.stems['drums']), cancel_event=self.analysis_cancel))
             if not beats_cache.exists():
                 beats_cache.write_text(json.dumps(beats), encoding='utf-8')
@@ -4963,7 +4965,7 @@ class Window(QMainWindow):
         # so raising Complexity restores detail without re-analysis.
         from accompaniment import simplify_for_accompaniment
         output = simplify_for_accompaniment(
-            raw, beat_times=self.beat_times, bpm=self.grid_bpm.value(),
+            raw, beat_times=self.beat_times, bpm=self.detected_bpm,
             duration=(self._duration / 1000.0 if self._duration > 0 else None),
             complexity=self.complexity.value())
         # In Bass Mode a repeated attack on the current root is not a change.
@@ -5141,8 +5143,9 @@ class Window(QMainWindow):
         # Lookahead changes ONLY the large current-chord label, not playback,
         # the beat grid, loop markers, or the underlying chord timestamps.
         preview_time = actual_time + self.chord_lookahead.value() / 1000.0
-        # Match the note sampled by the visible beat grid, not passing notes.
-        if self.grid_cells and self.display_times:
+        # Detailed mode follows detected event timestamps, not beat quantization.
+        # Simplified mode follows the prevailing note on the beat grid.
+        if self.complexity.value() < 85 and self.grid_cells and self.display_times:
             times = [cell[0] for cell in self.grid_cells]
             cell = bisect.bisect_right(times, preview_time) - 1
             if cell < 0:
@@ -5332,8 +5335,8 @@ class Window(QMainWindow):
         self.time_label.setText(f'{ms // 60000:02d}:{(ms // 1000) % 60:02d} / '
                                 f'{self._duration // 60000:02d}:{(self._duration // 1000) % 60:02d}')
         self.header_time_label.setText(self.time_label.text())
-        self.update_chord_indicator(ms)
         self.update_grid_position(ms / 1000)
+        self.update_chord_indicator(ms)
 
     def load_waveform(self, source):
         if isinstance(source, dict):
@@ -5492,8 +5495,19 @@ class Window(QMainWindow):
             self.section_overrides[row] = label.strip()
             self.render_grid()
 
+    def _grid_boundaries(self):
+        """Use the same original-audio time axis for display and accompaniment."""
+        from accompaniment import beat_boundaries
+        duration = self._duration / 1000.0
+        if duration <= 0:
+            duration = max(45.0, (self.display_times[-1] + 2.0) if self.display_times else 0.0,
+                           (self.beat_times[-1] + 2.0) if self.beat_times else 0.0)
+        if not self.display_chords and not self.beat_times:
+            return [i * 60.0 / max(1.0, self.detected_bpm) for i in range(17)]
+        return beat_boundaries(self.beat_times, duration, self.detected_bpm)
+
     def render_grid(self, *_):
-        """Four bars per row, four clickable beat cells per bar. Grid uses a fixed BPM estimate."""
+        """Four bars per row; beat positions follow original audio timestamps."""
         # Detach stale note widgets immediately; deleteLater alone can leave
         # visible ghost labels during consecutive renders. Release old fixed
         # content geometry so newly opened shorter songs can resize correctly.
@@ -5511,23 +5525,13 @@ class Window(QMainWindow):
         self._note_progress = {}
         self.grid_chord_names = []
         self.grid_section_buttons = []
-        bpm = self.grid_bpm.value()
-        beat_length = 60.0 / bpm
-        total = max(self._duration / 1000, self.display_times[-1] + 4 if self.display_times else 0, 45)
-        # Concert mode: render at most 800 beats at a time, but keep the
-        # entire recording addressable by the transport and analysis.
-        # Before analysis, avoid creating 800 empty QWidget note cells.
-        total_beats = (16 if not self.display_chords and not self.beat_times
-                       else max(16, len(self.beat_times)
-                                if self.beat_times else math.ceil(total / beat_length)))
+        self._grid_edges = self._grid_boundaries()
+        total_beats = max(1, len(self._grid_edges) - 1)
         position = (self.live.position_ms if self.live else self.player.position()) / 1000.0
-        global_beat = (bisect.bisect_right(self.beat_times, position) - 1
-                       if self.beat_times else int(position / beat_length))
+        global_beat = bisect.bisect_right(self._grid_edges, position) - 1
         from grid_paging import visible_beat_window
         self.grid_page_start, beats = visible_beat_window(total_beats, global_beat)
-        beat_seconds = [self.beat_times[self.grid_page_start + i]
-                        if self.beat_times else (self.grid_page_start + i) * beat_length
-                        for i in range(beats)]
+        beat_seconds = self._grid_edges[self.grid_page_start:self.grid_page_start + beats]
         patterns = {}  # Pattern assistance happens during audio analysis, not in the grid
         occurrences = Counter()
         pattern_labels = {}
@@ -5639,11 +5643,8 @@ class Window(QMainWindow):
     def update_grid_position(self, seconds):
         if not self.grid_buttons or (not self.display_chords and not self.beat_times):
             return
-        global_index = max(0, (bisect.bisect_right(self.beat_times, seconds)-1
-                              if self.beat_times else int(seconds*self.grid_bpm.value()/60.0)))
-        max_index = max(15, len(self.beat_times) - 1 if self.beat_times
-                        else math.ceil(max(45, self._duration / 1000) * self.grid_bpm.value() / 60.0) - 1)
-        global_index = min(global_index, max_index)
+        global_index = max(0, min(len(self._grid_edges) - 2,
+                                  bisect.bisect_right(self._grid_edges, seconds) - 1))
         if global_index // 800 != self.grid_page_start // 800:
             self.render_grid()
             return
@@ -5663,8 +5664,7 @@ class Window(QMainWindow):
         while run_end < min(((idx//16)+1)*16,len(self.grid_buttons)) and self.grid_buttons[run_end] is current:
             run_end += 1
         start_sec = self.grid_cells[run_start][0]
-        end_sec = (self.grid_cells[run_end][0] if run_end < len(self.grid_cells)
-                   else self.grid_cells[-1][0] + 60.0/max(1,self.grid_bpm.value()))
+        end_sec = self._grid_edges[self.grid_page_start + run_end]
         progress = max(0.0,min(1.0,(seconds-start_sec)/max(0.001,end_sec-start_sec)))
         # Keep the layout static; only paint progress, no per-beat recoloring.
         last = self._note_progress.get(run_start, -1.0)
