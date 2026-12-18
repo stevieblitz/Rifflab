@@ -415,16 +415,49 @@ def chord_root(name):
 
 
 def beats(path):
-    """Estimate beats using librosa; timestamps in seconds, BPM as scalar."""
+    """Track local tempo and real beat timestamps in original audio seconds."""
     import librosa
     import numpy as np
-    y, sr = librosa.load(path, sr=11025, mono=True)
-    onset = librosa.onset.onset_strength(y=y, sr=sr, hop_length=256)
-    tempo, frames = librosa.beat.beat_track(onset_envelope=onset, sr=sr, hop_length=256, trim=False, start_bpm=120)
-    bpm = float(np.asarray(tempo).reshape(-1)[0])
-    times = librosa.frames_to_time(frames, sr=sr, hop_length=256)
-    return {'bpm': round(bpm, 2), 'beats': [round(float(t), 3) for t in times]}
+    from scipy.ndimage import median_filter
 
+    y, sr = librosa.load(path, sr=11025, mono=True)
+    hop = 256
+    onset = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
+    if not len(onset) or not np.any(onset > 0):
+        return {'bpm': 120.0, 'beats': []}
+
+    # Librosa accepts a BPM value per onset frame. Compute its local tempo
+    # estimate with bounded memory even for entire concerts. Overlap the
+    # analysis chunks so their boundaries do not reset the tempo estimate.
+    fps = sr / hop
+    chunk = max(1, round(60 * fps))
+    overlap = max(1, round(8 * fps))
+    local = np.empty(len(onset), dtype=float)
+    for start in range(0, len(onset), chunk):
+        end = min(len(onset), start + chunk)
+        left = max(0, start - overlap)
+        right = min(len(onset), end + overlap)
+        estimate = np.asarray(librosa.feature.tempo(
+            onset_envelope=onset[left:right], sr=sr, hop_length=hop,
+            aggregate=None, ac_size=6.0, start_bpm=120), dtype=float).reshape(-1)
+        local[start:end] = estimate[start-left:end-left]
+    valid = np.isfinite(local) & (local > 0)
+    anchor = float(np.median(local[valid])) if np.any(valid) else 120.0
+    local[~valid] = anchor
+    # Keep half/double-tempo ambiguities from becoming sudden false tempo
+    # changes, while allowing real accelerations and slow-downs.
+    local *= np.exp2(np.round(np.log2(anchor / local)))
+    local = median_filter(local, size=max(1, round(fps) | 1), mode='nearest')
+    _, frames = librosa.beat.beat_track(
+        onset_envelope=onset, sr=sr, hop_length=hop, trim=False, bpm=local)
+    times = librosa.frames_to_time(frames, sr=sr, hop_length=hop)
+    times = np.asarray(times, dtype=float)
+    times = times[(times >= 0) & (times < len(y) / sr)]
+    intervals = np.diff(times)
+    intervals = intervals[(intervals >= 0.20) & (intervals <= 1.5)]
+    # The BPM control is a representative tempo, not the clock for the grid.
+    bpm = 60.0 / float(np.median(intervals)) if len(intervals) else anchor
+    return {'bpm': round(bpm, 2), 'beats': [round(float(t), 6) for t in times]}
 
 def mix(output, paths_json, levels_json, transpose_str="0"):
     import numpy as np
