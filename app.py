@@ -4431,7 +4431,7 @@ class Window(QMainWindow):
         position = old.position_ms if old else 0
         playing = old.playing if old else False
         try:
-            replacement = LiveStemPlayer(paths, time_scale=1.0/ratio)
+            replacement = LiveStemPlayer(paths, time_scale=ratio)
             replacement.set_levels(self.get_levels())
             replacement.seek(position)
             self.live = replacement
@@ -4460,7 +4460,12 @@ class Window(QMainWindow):
         self.grid_bpm.blockSignals(False)
         self.detected_bpm = float(data.get('bpm', 130)) or 130.0
         self.speed_ratio = 1.0
+        self.speed_generation += 1
         self.player.setPlaybackRate(1.0)
+        if self.live and abs(self.live.time_scale - 1.0) > 0.0001:
+            # Reset pre-rendered tempo audio as well as the BPM control.
+            threading.Thread(target=self._prepare_speed, args=(1.0, self.speed_generation),
+                             daemon=True).start()
         # Rebuild the simplified notes against detected beat positions.
         if self.chord_data:
             self.rebuild_chords()
@@ -5143,22 +5148,7 @@ class Window(QMainWindow):
         # Lookahead changes ONLY the large current-chord label, not playback,
         # the beat grid, loop markers, or the underlying chord timestamps.
         preview_time = actual_time + self.chord_lookahead.value() / 1000.0
-        # Detailed mode follows detected event timestamps, not beat quantization.
-        # Simplified mode follows the prevailing note on the beat grid.
-        if self.complexity.value() < 85 and self.grid_cells and self.display_times:
-            times = [cell[0] for cell in self.grid_cells]
-            cell = bisect.bisect_right(times, preview_time) - 1
-            if cell < 0:
-                self._set_current_chord('—')
-                self.update_upcoming_notes(-1)
-                return
-            cell_time = times[min(cell, len(times) - 1)]
-            note_index = bisect.bisect_right(self.display_times, cell_time) - 1
-            current = (self.transpose_chord(self.display_chords[note_index][1])
-                       if note_index >= 0 else '—')
-            self._set_current_chord(current)
-            self.update_upcoming_notes(cell)
-            return
+        # Always query the retained source-audio events, even across grid pages.
         idx = bisect.bisect_right(self.display_times, preview_time) - 1
         self._set_current_chord(self.transpose_chord(self.display_chords[idx][1])
                            if idx >= 0 else '—')
@@ -5223,8 +5213,7 @@ class Window(QMainWindow):
         """Translucent blue-white glass with horizontal pitch-color accents."""
         chord = self.grid_chord_names[index] if index < len(self.grid_chord_names) else '—'
         accent = self._note_accent(chord)
-        beginning = index == 0 or index % 16 == 0 or chord != self.grid_chord_names[index - 1]
-        ending = index == len(self.grid_chord_names) - 1 or index % 16 == 15 or chord != self.grid_chord_names[index + 1]
+        beginning = ending = True  # one widget per exact note segment
         # Alpha is deliberately low: let the actual app background show through.
         progress = (getattr(self, '_note_progress', {}).get(index, 0.0) if active else 0.0)
         # Fill smoothly from left to right; avoid stepwise flashes between beats.
@@ -5267,7 +5256,7 @@ class Window(QMainWindow):
         self.grid_zoom_label.setText(f'{zoom}%')
         scale = zoom / 100.0
         for index,(end,button) in getattr(self,'grid_segments',{}).items():
-            intended_width = max(38, round(36*scale*(end-index)))
+            intended_width = max(1, round(36*scale*self._grid_note_spans[index]))
             button.setMinimumWidth(intended_width)
             button.setFixedHeight(self.grid_row_height.value())
             full_label = self.grid_chord_names[index]
@@ -5281,7 +5270,7 @@ class Window(QMainWindow):
                 root_match = re.match(r'^[A-G](?:#|b)?', full_label)
                 short_label = root_match.group(0) if root_match else full_label
                 font.setPixelSize(max(11, min(font.pixelSize(), 13)))
-                button.setText(short_label)
+                button.setText(short_label if intended_width >= 18 else '')
             else:
                 button.setText(full_label)
             button.setFont(font)
@@ -5302,7 +5291,7 @@ class Window(QMainWindow):
         if hasattr(self,'chord_grid'):
             # A resizable QScrollArea otherwise compresses the fresh grid on
             # import/reanalysis until the next manual V-slider interaction.
-            rows = (len(getattr(self, 'grid_buttons', ())) + 15) // 16
+            rows = len(getattr(self, 'grid_section_buttons', ()))
             # QGridLayout retains rowMinimumHeight even after deleting
             # widgets: zero obsolete tracks after changing songs / grid page.
             previous_rows = getattr(self, '_grid_allocated_rows', 0)
@@ -5576,41 +5565,48 @@ class Window(QMainWindow):
                     'border-left:2px solid #8fc4e3;padding-left:7px;')
                 self.chord_grid.addWidget(measure,header_row,offset+1,1,
                                           min(4,beats-row_start-offset))
-        # One real QWidget per sustained note, not sixteen separately styled
-        # beat buttons. Retain beat-index mapping for existing transport logic.
-        labels = []
-        for beat_index in range(beats):
-            t = beat_seconds[beat_index]
-            idx = bisect.bisect_right(self.display_times, t) - 1
-            labels.append(self.transpose_chord(self.display_chords[idx][1]) if idx >= 0 else '—')
-        self.grid_chord_names = labels
-        self.grid_cells = [(beat_seconds[i], (self.grid_page_start + i) % 4)
-                           for i in range(beats)]
-        self.grid_buttons = [None] * beats
+        # Bars keep the independent beat ruler above; each note begins and
+        # ends on its real timestamp, including multiple changes within a beat.
+        from accompaniment import event_segments
+        segments = event_segments(self.display_chords, self._grid_edges,
+                                  self.grid_page_start, beats)
+        self._grid_note_starts = []
+        self._grid_note_ends = []
+        self._grid_note_spans = []
+        self._grid_note_rows = []
+        self.grid_buttons = []
+        self.grid_chord_names = []
         self.grid_segments = {}
-        for start in range(0, beats, 16):
-            end = min(start + 16, beats)
-            i = start
-            while i < end:
-                chord = labels[i]
-                j = i + 1
-                while j < end and labels[j] == chord:
-                    j += 1
-                t = self.grid_cells[i][0]
-                button = QPushButton('' if chord == '—' else chord)
-                button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-                button.setFixedHeight(self.grid_row_height.value())
-                button.setToolTip(f'{chord} · {t:.2f}s · {j-i} beats')
-                button.setAcceptDrops(True)
-                button.setProperty('riffDropTarget', True)
-                button.installEventFilter(self)
-                button.clicked.connect(lambda checked=False, seconds=t:
-                                       self.seek_and_play(int(seconds * 1000)))
-                self.chord_grid.addWidget(button, (start//16)*2+1, i-start+1, 1, j-i)
-                self.grid_segments[i] = (j, button)
-                for k in range(i,j):
-                    self.grid_buttons[k] = button
-                i = j
+        row_layouts = {}
+        for row_start in range(0, beats, 16):
+            row = row_start // 16
+            host = QWidget()
+            layout = QHBoxLayout(host)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            self.chord_grid.addWidget(host, row * 2 + 1, 1, 1,
+                                      min(16, beats - row_start))
+            row_layouts[row] = layout
+        for t, end_sec, note, row, span in segments:
+            i = len(self.grid_buttons)
+            chord = self.transpose_chord(note)
+            button = QPushButton('' if chord == '—' else chord)
+            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            button.setFixedHeight(self.grid_row_height.value())
+            button.setToolTip(f'{chord} · {t:.3f}s · {end_sec-t:.3f}s')
+            button.setAcceptDrops(True)
+            button.setProperty('riffDropTarget', True)
+            button.installEventFilter(self)
+            button.clicked.connect(lambda checked=False, seconds=t:
+                                   self.seek_and_play(round(seconds * 1000)))
+            row_layouts[row].addWidget(button, max(1, round(span * 1000)))
+            self.grid_buttons.append(button)
+            self.grid_chord_names.append(chord)
+            self._grid_note_starts.append(t)
+            self._grid_note_ends.append(end_sec)
+            self._grid_note_spans.append(span)
+            self._grid_note_rows.append(row)
+            self.grid_segments[i] = (i + 1, button)
         self.chord_grid.setColumnStretch(0, 0)
         for col in range(1, 17):
             self.chord_grid.setColumnStretch(col, 1)
@@ -5634,7 +5630,7 @@ class Window(QMainWindow):
         local = current.mapTo(self.grid_host, current.rect().center())
         vbar = self.chord_scroll.verticalScrollBar()
         hbar = self.chord_scroll.horizontalScrollBar()
-        row = self.grid_active // 16
+        row = self._grid_note_rows[self.grid_active]
         row_widget = self.grid_section_buttons[row] if row < len(self.grid_section_buttons) else current
         row_y = row_widget.mapTo(self.grid_host, row_widget.rect().topLeft()).y()
         vbar.setValue(max(0, row_y - 4))
@@ -5648,7 +5644,8 @@ class Window(QMainWindow):
         if global_index // 800 != self.grid_page_start // 800:
             self.render_grid()
             return
-        idx = max(0, min(len(self.grid_buttons)-1, global_index - self.grid_page_start))
+        idx = max(0, min(len(self.grid_buttons)-1,
+                         bisect.bisect_right(self._grid_note_starts, seconds) - 1))
         old_idx = self.grid_active
         current = self.grid_buttons[idx]
         old = self.grid_buttons[old_idx] if 0 <= old_idx < len(self.grid_buttons) else None
@@ -5656,22 +5653,16 @@ class Window(QMainWindow):
             self._note_progress = {}
             old.setStyleSheet(self._chord_segment_style(old_idx, False))
         self.grid_active = idx
-        # Find beginning/end of the merged note widget in this row.
         run_start = idx
-        while run_start > (idx//16)*16 and self.grid_buttons[run_start-1] is current:
-            run_start -= 1
-        run_end = idx+1
-        while run_end < min(((idx//16)+1)*16,len(self.grid_buttons)) and self.grid_buttons[run_end] is current:
-            run_end += 1
-        start_sec = self.grid_cells[run_start][0]
-        end_sec = self._grid_edges[self.grid_page_start + run_end]
+        start_sec = self._grid_note_starts[idx]
+        end_sec = self._grid_note_ends[idx]
         progress = max(0.0,min(1.0,(seconds-start_sec)/max(0.001,end_sec-start_sec)))
         # Keep the layout static; only paint progress, no per-beat recoloring.
         last = self._note_progress.get(run_start, -1.0)
         if old is not current or abs(last-progress) >= 0.004:
             self._note_progress[run_start] = progress
             current.setStyleSheet(self._chord_segment_style(run_start, True))
-        row = idx//16
+        row = self._grid_note_rows[idx]
         if (row != self.grid_row or getattr(self, '_force_note_focus', False)) and (self.follow.isChecked() or getattr(self, '_force_note_focus', False)):
             self.grid_row = row
             QTimer.singleShot(0, lambda: self.focus_active_note(force=True))
@@ -5868,7 +5859,7 @@ class Window(QMainWindow):
         try:
             self.player.stop()
             self.player.setSource(QUrl())
-            self.live = LiveStemPlayer(self.stems, time_scale=1.0 / self.speed_ratio)
+            self.live = LiveStemPlayer(self.stems, time_scale=1.0)
             self.live.set_levels(self.get_levels())
             self._sync_loop()
             self._duration = self.live.duration_ms
