@@ -25,7 +25,7 @@ def beat_boundaries(beat_times, duration, bpm):
             ordered = sorted(intervals)
             middle = ordered[len(ordered)//2]
             if 0.24 <= middle <= 1.50:
-                edges = [0.0] if observed[0] > 0.08 else []
+                edges = [0.0] if observed[0] > 0.0 else []
                 edges.extend(observed)
                 if edges[-1] < length:
                     edges.append(length)
@@ -104,8 +104,67 @@ def simplify_for_accompaniment(events, beat_times=None, bpm=120, duration=None,
                     and strengths[i] < 0.70):
                 names[i] = original[i-1]
         blocks = [(t, name) for (t, _), name in zip(blocks, names)]
+    # Select which pitches to show using beat windows, but keep the actual
+    # onset of each retained pitch. Never move a change onto a beat.
     result = []
-    for t, name in blocks:
-        if not result or name != result[-1][1]:
-            result.append((t, name))
+    for i, (left, name) in enumerate(blocks):
+        if result and result[-1][1] == name:
+            continue
+        right = blocks[i + 1][0] if i + 1 < len(blocks) else length
+        active = bisect_right(times, left) - 1
+        candidate = None
+        if active >= 0 and events[active][1] == name:
+            candidate = times[active]
+        else:
+            for k in range(active + 1, len(events)):
+                if times[k] >= right:
+                    break
+                if events[k][1] == name:
+                    candidate = times[k]
+                    break
+        if candidate is None:
+            # Empty intro/silence is the only synthetic label.
+            if name != '—':
+                continue
+            candidate = left
+        if result and candidate <= result[-1][0]:
+            continue
+        result.append((candidate, name))
     return result
+
+
+def event_segments(events, edges, start_beat, beat_count, row_beats=16):
+    """Split note events only at actual changes and visual row boundaries.
+
+    Return (start_seconds, end_seconds, label, row, fractional_beat_width).
+    Fractional widths align the note bars with the independent beat ruler;
+    playback/seek timestamps remain exact audio seconds.
+    """
+    if beat_count <= 0:
+        return []
+    events = sorted((float(t), str(n)) for t, n in events)
+    times = [t for t, _ in events]
+    segments = []
+    def beat_coordinate(t):
+        k = max(0, min(len(edges) - 2, bisect_right(edges, t) - 1))
+        return k + (t - edges[k]) / max(1e-9, edges[k + 1] - edges[k])
+    for offset in range(0, beat_count, row_beats):
+        left = edges[start_beat + offset]
+        right = edges[start_beat + min(offset + row_beats, beat_count)]
+        row = offset // row_beats
+        idx = bisect_right(times, left) - 1
+        label = events[idx][1] if idx >= 0 else '—'
+        cursor = left
+        k = idx + 1
+        while k < len(events) and times[k] < right:
+            change, next_label = events[k]
+            if next_label != label:
+                if change > cursor:
+                    segments.append((cursor, change, label, row,
+                                     beat_coordinate(change) - beat_coordinate(cursor)))
+                cursor, label = change, next_label
+            k += 1
+        if right > cursor:
+            segments.append((cursor, right, label, row,
+                             beat_coordinate(right) - beat_coordinate(cursor)))
+    return segments
