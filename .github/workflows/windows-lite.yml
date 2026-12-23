@@ -256,17 +256,34 @@ jobs:
                   # Legacy pickle is allowed only for this one-time CI conversion.
                   state = torch.load(path, map_location='cpu', weights_only=False)
                   converted = True
-              if not isinstance(state, dict) or not state or not all(
-                  isinstance(k, str) and isinstance(v, torch.Tensor)
-                  for k, v in state.items()
-              ):
-                  raise RuntimeError(f'Unexpected checkpoint contents: {path.name}')
+              # NetworkInterface at the pinned revision reads state['net'],
+              # state['counter'], and optional best-epoch/loss metadata.
+              # These checkpoints are wrappers, not flat tensor dictionaries.
+              from numbers import Integral, Real
+              if not isinstance(state, dict) or not isinstance(state.get('net'), dict):
+                  raise RuntimeError(f'Missing neural state dictionary: {path.name}')
+              net = state['net']
+              if not net or not all(isinstance(k, str) and isinstance(v, torch.Tensor)
+                                    for k, v in net.items()):
+                  raise RuntimeError(f'Unexpected neural weights: {path.name}')
               if converted:
+                  # Retain exactly the inference fields. Convert NumPy scalars
+                  # to ordinary Python values; omit unused training state.
+                  safe = {'net': net}
+                  for key in ('counter', 'best_epoch_dist', 'best_val_loss'):
+                      if key not in state:
+                          if key == 'counter':
+                              raise RuntimeError(f'Missing checkpoint counter: {path.name}')
+                          continue
+                      value = state[key]
+                      if not isinstance(value, Real):
+                          raise RuntimeError(f'Invalid checkpoint metadata: {key}')
+                      safe[key] = int(value) if isinstance(value, Integral) else float(value)
                   target = path.with_suffix('.safe.tmp')
-                  torch.save(state, target)
+                  torch.save(safe, target)
                   verified = torch.load(target, map_location='cpu', weights_only=True)
-                  if set(verified) != set(state) or not all(
-                      torch.equal(verified[k], state[k]) for k in state
+                  if set(verified['net']) != set(net) or not all(
+                      torch.equal(verified['net'][k], net[k]) for k in net
                   ):
                       raise RuntimeError(f'Checkpoint conversion failed validation: {path.name}')
                   target.replace(path)
