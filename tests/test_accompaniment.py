@@ -1,6 +1,6 @@
 """Accompaniment display: prioritize main notes over passing tones."""
 import unittest
-from accompaniment import beat_boundaries, simplify_for_accompaniment
+from accompaniment import beat_boundaries, event_segments, simplify_for_accompaniment
 
 
 class AccompanimentTests(unittest.TestCase):
@@ -61,6 +61,29 @@ class AccompanimentTests(unittest.TestCase):
         self.assertEqual(simplify_for_accompaniment(
             events, bpm=131.7, duration=20.0, complexity=65), events)
 
+    def test_simplified_offbeat_changes_keep_source_onsets(self):
+        events = [(0.13, 'F'), (2.19, 'A'), (4.38, 'D')]
+        self.assertEqual(simplify_for_accompaniment(
+            events, bpm=120, duration=6.0, complexity=35), events)
+
+    def test_multiple_changes_in_beat_and_row_split(self):
+        edges = [i * 0.5 for i in range(34)]
+        events = [(0.11, 'F'), (0.25, 'A'), (0.37, 'D'), (8.14, 'G')]
+        segments = event_segments(events, edges, 0, 33)
+        self.assertEqual([(t, end, label, row) for t, end, label, row, _ in segments],
+                         [(0.0, .11, '—', 0), (.11, .25, 'F', 0),
+                          (.25, .37, 'A', 0), (.37, 8.0, 'D', 0),
+                          (8.0, 8.14, 'D', 1), (8.14, 16.0, 'G', 1),
+                          (16.0, 16.5, 'G', 2)])
+        self.assertAlmostEqual(sum(s[4] for s in segments), 33.0)
+
+    def test_long_recording_page_uses_absolute_source_times(self):
+        edges = [i * 0.5 for i in range(1601)]
+        segments = event_segments([(0, 'F'), (400.17, 'A'), (400.39, 'D')],
+                                  edges, 800, 16)
+        self.assertEqual([s[:3] for s in segments],
+                         [(400.0, 400.17, 'F'), (400.17, 400.39, 'A'),
+                          (400.39, 408.0, 'D')])
 
 if __name__ == '__main__':
     unittest.main()
