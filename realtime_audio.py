@@ -41,9 +41,12 @@ class LiveStemPlayer:
     def seek(self, ms):
         with self.lock:
             frame = max(0, min(self.frames, int(ms * self.rate / (1000 * self.time_scale))))
-            for f in self.files.values():
-                f.seek(frame)
-            self.position = frame
+            self._seek_frame(frame)
+
+    def _seek_frame(self, frame):
+        for f in self.files.values():
+            f.seek(frame)
+        self.position = frame
 
     def set_speed(self, speed):
         with self.lock:
@@ -52,8 +55,11 @@ class LiveStemPlayer:
     def set_loop(self, enabled, start_ms=None, end_ms=None):
         with self.lock:
             self.loop_enabled = bool(enabled)
-            self.loop_a = max(0, min(self.frames, int(start_ms * self.rate / 1000))) if start_ms is not None else 0
-            self.loop_b = max(self.loop_a + 1, min(self.frames, int(end_ms * self.rate / 1000))) if end_ms is not None else self.frames
+            # Loop markers, like seek(), are expressed in original audio time.
+            factor = self.rate / (1000 * self.time_scale)
+            self.loop_a = max(0, min(max(0, self.frames - 1), int(start_ms * factor))) if start_ms is not None else 0
+            self.loop_b = max(self.loop_a + 1, min(self.frames, int(end_ms * factor))) if end_ms is not None else self.frames
+            self.loop_enabled = self.loop_enabled and self.frames > 0
 
     def _callback(self, outdata, frames, time_info, status):
         # Lightweight pitch-preserving? No: linear interpolation changes pitch.
@@ -69,7 +75,7 @@ class LiveStemPlayer:
                 count = min(frames - offset, limit - self.position)
                 if count <= 0:
                     if self.loop_enabled:
-                        self.seek(round(self.loop_a * 1000 * self.time_scale / self.rate))
+                        self._seek_frame(self.loop_a)
                         continue
                     self.playing = False
                     break
