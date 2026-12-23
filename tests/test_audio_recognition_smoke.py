@@ -78,6 +78,22 @@ class AudioRecognitionSmokeTests(unittest.TestCase):
         distances = np.min(np.abs(late[:, None] - expected[None, :]), axis=1)
         self.assertLess(float(np.median(distances)), 0.12)
 
+    def test_stretched_stems_position_and_loop_use_source_seconds(self):
+        from realtime_audio import LiveStemPlayer
+        # Simulate a 2s source rendered at 80%: the WAV is 2.5 seconds.
+        path = self.write_audio(np.zeros(round(RATE * 2.5), dtype=np.float32))
+        player = LiveStemPlayer({'bass': path}, time_scale=0.8)
+        try:
+            self.assertAlmostEqual(player.duration_ms, 2000, delta=1)
+            player.seek(1200)
+            self.assertAlmostEqual(player.position_ms, 1200, delta=1)
+            player.set_loop(True, 800, 1600)
+            self.assertAlmostEqual(player.loop_a * 1000 * .8 / RATE, 800, delta=1)
+            self.assertAlmostEqual(player.loop_b * 1000 * .8 / RATE, 1600, delta=1)
+            player._seek_frame(player.loop_a)
+            self.assertAlmostEqual(player.position_ms, 800, delta=1)
+        finally:
+            player.close()
 
 if __name__ == '__main__':
     unittest.main()
